@@ -98,6 +98,18 @@ final class MsgblastAgentTests: XCTestCase {
         let shown = controller.remoteChat(agentCount: nil).messages.last
         XCTAssertEqual(shown?.note, true, "The phone shows Stopped as a centred line")
         XCTAssertEqual(shown?.created, controller.conversation.messages.last?.created)
+    }
+
+    func testReceiptNotesReachThePhoneWithTheirFullText() {
+        var conversation = MsgblastAgentConversation()
+        conversation.messages = [MsgblastAgentMessage(role: .person, text: "Compare"),
+                                 MsgblastAgentMessage(role: .agent, text: "Sent to 2 agents", note: true, receipt: true, detail: "Sent to Codex CLI and Claude Code")]
+        try? MsgblastAgentStore(directory: directory).save(conversation)
+        let controller = MsgblastAgentController(store: MsgblastAgentStore(directory: directory)) { _, _ in StalledRunner() }
+        let receipt = controller.remoteChat(agentCount: nil).messages.last
+        XCTAssertEqual(receipt?.receipt, true)
+        XCTAssertEqual(receipt?.note, true)
+        XCTAssertEqual(receipt?.detail, "Sent to Codex CLI and Claude Code")
         XCTAssertEqual(controller.conversation.messages.map(\.role), [.person, .agent])
     }
 

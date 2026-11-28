@@ -34,7 +34,7 @@ public extension MsgblastAgent {
 public extension MsgblastAgentController {
     /// The conversation and status as the phone shows them: its newest messages, all listed.
     func remoteChat(agentCount: Int?) -> RemoteAgentChat {
-        let messages = conversation.messages.suffix(RemoteAgentChat.maximumMessages).map { RemoteAgentMessage(id: $0.id, fromPerson: $0.role == .person, text: $0.text, created: $0.created, note: $0.note) }
+        let messages = conversation.messages.suffix(RemoteAgentChat.maximumMessages).map { RemoteAgentMessage(id: $0.id, fromPerson: $0.role == .person, text: $0.text, created: $0.created, note: $0.note, receipt: $0.receipt, detail: $0.detail) }
         var chat = RemoteAgentChat(account: conversation.account?.displayName, state: .idle, messageIDs: messages.map(\.id), messages: messages)
         if let loadError {
             chat.state = .failed

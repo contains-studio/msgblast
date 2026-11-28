@@ -182,8 +182,9 @@ sign-in or token.
 - The Mac sends changes at most every 150 ms, read after they happen, with the same step
   line the bar shows ("Sent to 3 agents · waiting for replies…"). Nothing is sent while
   the Mac is locked; the next update after unlock carries what changed.
-- Each message carries the Mac's `created` time and `note` flag, so "Stopped" and step lines
-  such as "Sent to Codex CLI and Claude Code" are centred lines on the phone too. The Demo
+- Each message carries the Mac's `created` time and its `note`, `receipt` and `detail`, so
+  "Stopped" is a centred line and "Sent to 3 agents" a receipt under your message (every
+  name on tap) on the phone too. The Demo
   app runs `DemoAgentRunner`, never an account.
 
 ## Availability
