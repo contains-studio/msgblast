@@ -179,6 +179,13 @@ public actor ChatGPTAccounts {
 }
 
 extension ChatGPTAccounts.Storage {
+    /// Kept in memory only, for Demo.
+    public static func memory() -> Self {
+        final class Items: @unchecked Sendable { let lock = NSLock(); var values: [String: Data] = [:] }
+        let items = Items()
+        return Self(read: { key in items.lock.withLock { items.values[key] } }, write: { key, data in items.lock.withLock { items.values[key] = data } })
+    }
+
     /// Generic passwords in the login Keychain, never synced and never shown in a prompt. The data protection
     /// keychain needs a Keychain access group entitlement, which msgblast builds do not have.
     public static func keychain(service: String) -> Self {
