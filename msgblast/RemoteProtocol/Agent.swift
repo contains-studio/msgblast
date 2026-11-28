@@ -39,7 +39,13 @@ public struct RemoteAgentMessage: Codable, Hashable, Sendable, Identifiable {
     public var created: Date?
     /// A small centred status line, such as "Stopped", rather than a bubble. Older Macs never set it.
     public var note: Bool?
-    public init(id: UUID, fromPerson: Bool, text: String, created: Date? = nil, note: Bool? = nil) {
+    /// A note that is the receipt of the person's message before it ("Sent to 3 agents"), drawn
+    /// under that bubble like "Delivered". Older Macs never set it.
+    public var receipt: Bool?
+    /// The full text behind a short note, such as every agent a receipt names.
+    public var detail: String?
+    public init(id: UUID, fromPerson: Bool, text: String, created: Date? = nil, note: Bool? = nil, receipt: Bool? = nil, detail: String? = nil) {
         self.id = id; self.fromPerson = fromPerson; self.text = text; self.created = created; self.note = note
+        self.receipt = receipt; self.detail = detail
     }
 }
