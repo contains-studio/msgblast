@@ -91,6 +91,7 @@ struct MsgblastAgentPanel: View {
     @AppStorage(MsgblastAgentLayout.expandedKey) private var expanded = false
     @AppStorage(MsgblastAgentLayout.seenReplyKey) private var seenReply = ""
     @State private var draft = ""
+    @FocusState private var composing: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -122,12 +123,16 @@ struct MsgblastAgentPanel: View {
                     .frame(maxWidth: 820).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
-            MsgblastAgentComposer(agent: agent, draft: $draft, send: send)
+            MsgblastAgentComposer(agent: agent, draft: $draft, focus: $composing, send: send)
                 .frame(maxWidth: 820).frame(maxWidth: .infinity)
                 .background(.bar)
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .onChange(of: expanded, initial: true) { _, _ in markSeen() }
+        // The panel stays loaded while collapsed, so the keyboard follows it in and out.
+        .onChange(of: expanded, initial: true) { _, open in
+            markSeen()
+            composing = open
+        }
         .onChange(of: agent.conversation.messages) { _, _ in markSeen() }
         .task { await accounts.discover(); await accounts.refreshAccounts(); await chatGPT.load() }
     }
@@ -352,6 +357,7 @@ struct MsgblastAgentTyping: View {
 struct MsgblastAgentComposer: View {
     @ObservedObject var agent: MsgblastAgentController
     @Binding var draft: String
+    var focus: FocusState<Bool>.Binding
     let send: () -> Void
 
     var body: some View {
@@ -359,6 +365,7 @@ struct MsgblastAgentComposer: View {
         HStack(spacing: 8) {
             TextField("Message msgblast agent", text: $draft)
                 .textFieldStyle(.plain)
+                .focused(focus)
                 .onSubmit { if !agent.isWorking { send() } }
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(Color.secondary.opacity(0.35)))

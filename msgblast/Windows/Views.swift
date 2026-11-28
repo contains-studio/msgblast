@@ -294,8 +294,6 @@ struct MainView: View {
                     MsgblastAgentPanel(model: model, agent: model.msgblastAgent, accounts: model.personalAgent, activity: model.agentSendActivity, chatGPT: model.chatGPTConnection)
                         .scaleEffect(agentExpanded || reduceMotion ? 1 : 1.04, anchor: zoomAnchor)
                         .opacity(agentExpanded ? 1 : 0).allowsHitTesting(agentExpanded).accessibilityHidden(!agentExpanded)
-                        // Disabled while hidden, so its composer gives up the keyboard.
-                        .disabled(!agentExpanded)
                 }
                 .animation(.snappy(duration: 0.32), value: agentExpanded)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { agentArea = $0 }
