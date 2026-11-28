@@ -21,7 +21,9 @@ public struct ChatGPTRegistration: Codable, Equatable, Sendable {
 }
 
 public enum ChatGPTSignInError: LocalizedError, Equatable, Sendable {
-    case unavailable, declined, unverified, incomplete, codeExpired, differentAccount, rejectedClient, storage, storageUnavailable
+    case unavailable, declined, unverified, incomplete, codeExpired, differentAccount, rejectedClient
+    /// The Keychain refused to read or save the connection, with its OSStatus.
+    case storage(OSStatus)
     public var errorDescription: String? {
         switch self {
         case .unavailable: "ChatGPT sign-in is unavailable right now. Try again."
@@ -31,8 +33,7 @@ public enum ChatGPTSignInError: LocalizedError, Equatable, Sendable {
         case .codeExpired: "This sign-in expired. Start again."
         case .differentAccount: "That is a different ChatGPT account. Your saved connection is unchanged."
         case .rejectedClient: "OpenAI rejected msgblast's registration. Connect again."
-        case .storage: "The ChatGPT connection could not be read or saved securely."
-        case .storageUnavailable: "This copy of msgblast can’t save a ChatGPT connection. Sign in to Codex CLI above instead."
+        case .storage(let status): "msgblast can’t read or save the ChatGPT connection in the Keychain (error \(status)). Sign in to Codex CLI above instead."
         }
     }
 }
