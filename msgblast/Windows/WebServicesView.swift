@@ -210,7 +210,8 @@ struct AgentsWorkspaceView: View {
         .task(id: agentExpanded ? nil : agentOrigin?.comparisonID) {
             guard agentOrigin != nil else { return showsAgentContext = false }
             withAnimation(.snappy) { showsAgentContext = true }
-            try? await Task.sleep(for: .seconds(6))
+            // A cancelled wait means the person left; the next arrival shows it again.
+            guard (try? await Task.sleep(for: .seconds(6))) != nil else { return }
             withAnimation(.snappy) { showsAgentContext = false }
         }
     }
