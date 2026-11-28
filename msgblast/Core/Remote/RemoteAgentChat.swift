@@ -20,7 +20,7 @@ public extension MsgblastAgent {
         case "msgblast_blast_start", "msgblast_blast_follow_up", "msgblast_agent_message": return "Sending…"
         case "msgblast_blast_wait":
             guard let agentCount else { return "Waiting for replies…" }
-            return "Sent to \(agentCount == 1 ? "1 agent" : "\(agentCount) agents") · waiting for replies…"
+            return "Waiting for \(agentCount == 1 ? "1 reply" : "\(agentCount) replies")…"
         case "msgblast_comparison_read": return "Reading replies…"
         default: return "Thinking…"
         }

@@ -126,11 +126,34 @@ final class MsgblastAgentTests: XCTestCase {
         XCTAssertGreaterThan(nested?.firstLineHeadIndent ?? 0, 0)
     }
 
+    func testComparisonLinksBecomeCardsAndAgentLinksStay() {
+        let first = UUID(), second = UUID()
+        let reply = """
+        They agree on clarity.
+
+        - **[Codex CLI](msgblast://comparison/\(first.uuidString)?agent=web:codexCLI)** replied.
+
+        [Open the comparison](msgblast://comparison/\(first.uuidString)) · Demo, simulated replies.
+        See also msgblast://comparison/\(second.uuidString)
+        msgblast://comparison/\(first.uuidString)
+        """
+        let parts = MsgblastAgentText.comparisonCards(in: reply)
+        XCTAssertEqual(parts.comparisons, [first, second])
+        XCTAssertEqual(parts.text, """
+        They agree on clarity.
+
+        - **[Codex CLI](msgblast://comparison/\(first.uuidString)?agent=web:codexCLI)** replied.
+
+        Demo, simulated replies.
+        See also
+        """)
+    }
+
     func testDemoScriptLinksTheComparisonAndCompletes() {
         let id = UUID()
         let script = DemoAgentRunner(agents: [.init(id: "web:chatgpt", name: "ChatGPT"), .init(id: "web:claude", name: "Claude")], comparisonID: id).script
         XCTAssertEqual(script.last, .completed(sessionID: "demo-session"))
-        XCTAssertTrue(script.contains { if case .text(let text) = $0 { text.contains("[Claude](msgblast://comparison/\(id.uuidString)?agent=web:claude)") } else { false } })
+        XCTAssertTrue(script.contains { if case .text(let text) = $0 { text.hasSuffix("msgblast://comparison/\(id.uuidString)") } else { false } })
     }
 
     func testUnreadableOrNewerConversationIsNeverReplaced() async throws {
@@ -177,8 +200,8 @@ final class MsgblastAgentTests: XCTestCase {
         let working = MsgblastAgentController(store: MsgblastAgentStore(directory: directory)) { _, _ in StalledRunner() }
         working.send("Again")
         XCTAssertEqual(working.remoteChat(agentCount: 3).state, .working)
-        XCTAssertEqual(MsgblastAgent.stepLine(tool: "msgblast_blast_wait", agentCount: 3), "Sent to 3 agents · waiting for replies…")
-        XCTAssertEqual(MsgblastAgent.stepLine(tool: "msgblast_blast_wait", agentCount: 1), "Sent to 1 agent · waiting for replies…")
+        XCTAssertEqual(MsgblastAgent.stepLine(tool: "msgblast_blast_wait", agentCount: 3), "Waiting for 3 replies…")
+        XCTAssertEqual(MsgblastAgent.stepLine(tool: "msgblast_blast_wait", agentCount: 1), "Waiting for 1 reply…")
     }
 }
 

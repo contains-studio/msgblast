@@ -130,6 +130,10 @@ final class AppModel: ObservableObject {
     @Published var paneFocus: PaneFocus?
     /// A comparison the msgblast agent opened. Showing it keeps the window's size.
     @Published var keepsWindowFrame: UUID?
+    /// The comparison opened from the msgblast agent, for its back button and header.
+    @Published var agentOrigin: MsgblastAgentOrigin?
+    /// Where on screen the card that opened it was, so the comparison grows from there.
+    var agentZoomPoint: CGPoint?
     /// A Settings page title to open, such as "CLI tools" for Connect with ChatGPT.
     @Published var settingsPageRequest: String?
     lazy var agentControl = AgentControlListener(directory: local.url.deletingLastPathComponent(), host: self)
@@ -197,7 +201,9 @@ final class AppModel: ObservableObject {
     }
     /// Shows a comparison the msgblast agent started or followed up, as New Blast does, without resizing the window.
     func showAgentComparison(_ id: UUID) {
-        guard comparison(id)?.resolvedWebAgentIDs.isEmpty == false else { return }
+        // While the person is in the open msgblast agent, they stay in the conversation.
+        guard comparison(id)?.resolvedWebAgentIDs.isEmpty == false,
+              !UserDefaults.standard.bool(forKey: MsgblastAgentLayout.expandedKey) else { return }
         keepsWindowFrame = id
         if webAgents.comparisonID == id { webComparisonRequest = UUID() } else { openWebComparison(id) }
     }
@@ -231,7 +237,13 @@ final class AppModel: ObservableObject {
             throw AppFailure.blocked("Send a blast first, then ask the msgblast agent about it.")
         }
         let agents = comparison.resolvedWebAgentIDs.map { DemoAgentRunner.Agent(id: $0.gridID.id, name: webAgents.name(for: $0)) }
-        return DemoAgentRunner(agents: agents, comparisonID: comparison.id)
+        let names = agents.map(\.name)
+        return DemoAgentRunner(agents: agents, comparisonID: comparison.id) { [weak self] answered in
+            Task { @MainActor in
+                if answered { self?.msgblastAgent.note("Demo, simulated replies.") }
+                else { self?.msgblastAgent.note("Sent to \(names.count) agents", receipt: true, detail: "Sent to \(names.formatted(.list(type: .and)))") }
+            }
+        }
     }
     func save() throws {
         guard !storageLoadFailed else { throw AppFailure.blocked("Saved state is unavailable. It will not be overwritten. You can quit or update after new drafts are saved separately in \(local.url.deletingLastPathComponent().appendingPathComponent("Recovery").path). Repair the saved state before sending.") }

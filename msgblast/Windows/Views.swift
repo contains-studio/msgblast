@@ -186,7 +186,14 @@ struct MainView: View {
     @StateObject private var captureLayout = ChatCaptureLayout()
     @State private var selection = DetailSelection.agents
     @State private var showingComparison: Bool
-    @State private var detailHeight: CGFloat = 560
+    @AppStorage(MsgblastAgentLayout.expandedKey) private var agentExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var agentArea = CGRect.zero
+    /// Where the comparison grows from: the card that opened it, or the middle.
+    private var zoomAnchor: UnitPoint {
+        guard let point = model.agentZoomPoint, agentArea.width > 0, agentArea.height > 0 else { return .center }
+        return UnitPoint(x: (point.x - agentArea.minX) / agentArea.width, y: (point.y - agentArea.minY) / agentArea.height)
+    }
     private var sidebarSelectionColor: Color { Color.primary.opacity(controlActiveState == .inactive ? 0.06 : 0.10) }
     private var sidebarIconColor: Color { controlActiveState == .inactive ? .secondary : .accentColor }
     private var showingAgents: Bool { selection == .agents && !showingComparison }
@@ -273,11 +280,24 @@ struct MainView: View {
                     }.padding(18).background(.bar)
                     }
                 }
-                MsgblastAgentBar(model: model, agent: model.msgblastAgent, accounts: model.personalAgent, activity: model.agentSendActivity, chatGPT: model.chatGPTConnection, maxHeight: detailHeight / 3)
+                if !agentExpanded {
+                    MsgblastAgentBar(model: model, agent: model.msgblastAgent, accounts: model.personalAgent, activity: model.agentSendActivity, chatGPT: model.chatGPTConnection)
+                }
                 StatusBanners(model: model)
-                AgentsWorkspaceView(model: model, web: model.webAgents, showingComparison: $showingComparison, newBlastRequest: model.newBlastRequest, captureLayout: captureLayout)
+                // The agent threads stay loaded under the open msgblast agent, so their pages and app sessions keep going.
+                // Both stay loaded, so the conversation keeps its scroll position. Opening a comparison from a card
+                // zooms the comparison out of the card, as Messages opens a thread; going back reverses it.
+                ZStack {
+                    AgentsWorkspaceView(model: model, web: model.webAgents, showingComparison: $showingComparison, newBlastRequest: model.newBlastRequest, captureLayout: captureLayout)
+                        .scaleEffect(agentExpanded && !reduceMotion ? 0.85 : 1, anchor: zoomAnchor)
+                        .opacity(agentExpanded ? 0 : 1).allowsHitTesting(!agentExpanded).accessibilityHidden(agentExpanded)
+                    MsgblastAgentPanel(model: model, agent: model.msgblastAgent, accounts: model.personalAgent, activity: model.agentSendActivity, chatGPT: model.chatGPTConnection)
+                        .scaleEffect(agentExpanded || reduceMotion ? 1 : 1.04, anchor: zoomAnchor)
+                        .opacity(agentExpanded ? 1 : 0).allowsHitTesting(agentExpanded).accessibilityHidden(!agentExpanded)
+                }
+                .animation(.snappy(duration: 0.32), value: agentExpanded)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { agentArea = $0 }
             }.navigationTitle("")
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { detailHeight = $0 }
             }
         }
         .frame(minWidth: 760, minHeight: 560)
@@ -288,9 +308,10 @@ struct MainView: View {
             showAgents: { showAgentGrid() },
             showDiscover: { selection = .discover },
             showWants: { selection = .wants },
+            toggleAgent: { selection = .agents; withAnimation(.snappy) { agentExpanded.toggle() } },
             canStartBlast: model.canStartNewBlast))
-        .onChange(of: model.newBlastRequest) { _, _ in selection = .agents; showingComparison = model.newBlastShowsChat }
-        .onChange(of: model.webComparisonRequest) { _, _ in selection = .agents; showingComparison = true }
+        .onChange(of: model.newBlastRequest) { _, _ in selection = .agents; showingComparison = model.newBlastShowsChat; agentExpanded = false }
+        .onChange(of: model.webComparisonRequest) { _, _ in selection = .agents; showingComparison = true; agentExpanded = false }
         .alert("msgblast", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
