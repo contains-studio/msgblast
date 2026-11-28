@@ -8,7 +8,7 @@ struct ChatGPTConnectionView: View {
     private static let icon = Bundle.main.url(forResource: "chatgpt.jpg", withExtension: nil, subdirectory: "WebAgentIcons").flatMap(NSImage.init(contentsOf:))
 
     private var detail: String {
-        if connection.cannotStore { return ChatGPTSignInError.storageUnavailable.errorDescription ?? "" }
+        if let problem = connection.storageProblem { return problem }
         if connection.signingIn { return connection.demo ? "Signing in (simulated)…" : "Finish signing in in your browser." }
         guard let status = connection.status else { return "Lets the msgblast agent use your ChatGPT plan." }
         let account = status.email ?? "your ChatGPT account"
@@ -22,7 +22,7 @@ struct ChatGPTConnectionView: View {
             Button("Disconnect") { connection.disconnect() }
         } else {
             Button("Continue with ChatGPT") { connection.connect() }
-                .disabled(connection.cannotStore).accessibilityIdentifier("chatgpt-plan-connect")
+                .disabled(connection.storageProblem != nil).accessibilityIdentifier("chatgpt-plan-connect")
         }
     }
 

@@ -13,8 +13,8 @@ import msgblastCore
     @Published private(set) var message: String?
     /// A sign-in came back with another account than the saved one.
     @Published private(set) var offerNewAccount = false
-    /// This copy of msgblast cannot write to the Keychain, so it cannot connect at all.
-    @Published private(set) var cannotStore = false
+    /// The Keychain refused to read or save the connection, so Connect stays off and the row says why.
+    @Published private(set) var storageProblem: String?
     /// OpenAI asks apps to say once, after the first sign-in, that usage now comes from the plan.
     @Published var welcome = false
     let demo: Bool
@@ -28,7 +28,13 @@ import msgblastCore
     }
 
     func load() async {
-        do { status = try await accounts.current().flatMap(Self.status) } catch { message = error.localizedDescription }
+        do { status = try await accounts.current().flatMap(Self.status) } catch { show(error) }
+    }
+
+    private func show(_ error: Error) {
+        guard case .storage? = error as? ChatGPTSignInError else { message = error.localizedDescription; return }
+        storageProblem = error.localizedDescription
+        message = nil
     }
 
     private static func status(_ account: ChatGPTRegistration) -> Status? {
@@ -51,8 +57,7 @@ import msgblastCore
                 }
             } catch is CancellationError {
             } catch {
-                cannotStore = error as? ChatGPTSignInError == .storageUnavailable
-                message = cannotStore ? nil : error.localizedDescription
+                show(error)
                 offerNewAccount = error as? ChatGPTSignInError == .differentAccount
                 model?.recordOperation(.setup, success: false, started: started)
             }
@@ -84,7 +89,7 @@ import msgblastCore
                 let confirmed = try await accounts.disconnect()
                 status = nil
                 if !confirmed { message = "Disconnected on this Mac, but OpenAI did not confirm it. Also remove msgblast in ChatGPT Settings." }
-            } catch { message = error.localizedDescription }
+            } catch { show(error) }
         }
     }
 }

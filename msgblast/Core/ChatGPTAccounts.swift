@@ -124,7 +124,8 @@ public actor ChatGPTAccounts {
         var cleared = account
         cleared.tokens = nil
         unsaved[account.clientID] = nil
-        return (try? save(cleared)) == nil ? .storage : error
+        do { try save(cleared) } catch { return error as? ChatGPTSignInError ?? .storage(errSecIO) }
+        return error
     }
 
     private func verify(_ idToken: String, clientID: String, nonce: String, server: ChatGPTTokenSharing.Server) async throws -> ChatGPTIDToken.Identity {
@@ -153,14 +154,14 @@ public actor ChatGPTAccounts {
     /// The index if one was saved. Reading never writes, so showing the account works without storage access.
     private func savedIndex() throws -> Index? {
         guard let data = try storage.read("index") else { return nil }
-        guard let index = try? JSONDecoder().decode(Index.self, from: data) else { throw ChatGPTSignInError.storage }
+        guard let index = try? JSONDecoder().decode(Index.self, from: data) else { throw ChatGPTSignInError.storage(errSecDecode) }
         return index
     }
 
     private func registration(_ clientID: String) throws -> ChatGPTRegistration? {
         if let pending = unsaved[clientID] { return pending }
         guard let data = try storage.read("registration." + clientID) else { return nil }
-        guard let account = try? JSONDecoder().decode(ChatGPTRegistration.self, from: data), account.clientID == clientID else { throw ChatGPTSignInError.storage }
+        guard let account = try? JSONDecoder().decode(ChatGPTRegistration.self, from: data), account.clientID == clientID else { throw ChatGPTSignInError.storage(errSecDecode) }
         return account
     }
 
@@ -173,7 +174,7 @@ public actor ChatGPTAccounts {
     }
 
     private func write(_ key: String, _ value: some Encodable) throws {
-        do { try storage.write(key, try JSONEncoder().encode(value)) } catch let error as ChatGPTSignInError { throw error } catch { throw ChatGPTSignInError.storage }
+        do { try storage.write(key, try JSONEncoder().encode(value)) } catch let error as ChatGPTSignInError { throw error } catch { throw ChatGPTSignInError.storage(errSecIO) }
     }
 }
 
@@ -185,20 +186,21 @@ extension ChatGPTAccounts.Storage {
         return Self(read: { key in items.lock.withLock { items.values[key] } }, write: { key, data in items.lock.withLock { items.values[key] = data } })
     }
 
-    /// Generic passwords in the data protection keychain, never shown in a prompt.
+    /// Generic passwords in the login Keychain, never synced and never shown in a prompt. The data protection
+    /// keychain needs a Keychain access group entitlement, which msgblast builds do not have.
     public static func keychain(service: String) -> Self {
         @Sendable func query(_ key: String) -> [String: Any] {
             let context = LAContext()
             context.interactionNotAllowed = true
             return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key,
-                    kSecUseDataProtectionKeychain as String: true, kSecUseAuthenticationContext as String: context]
+                    kSecUseAuthenticationContext as String: context]
         }
         return Self(read: { key in
             var item = query(key); item[kSecReturnData as String] = true; item[kSecMatchLimit as String] = kSecMatchLimitOne
             var result: CFTypeRef?
             let status = SecItemCopyMatching(item as CFDictionary, &result)
             if status == errSecItemNotFound { return nil }
-            guard status == errSecSuccess, let data = result as? Data else { throw ChatGPTSignInError.storage }
+            guard status == errSecSuccess, let data = result as? Data else { throw ChatGPTSignInError.storage(status) }
             return data
         }, write: { key, data in
             var item = query(key)
@@ -208,9 +210,7 @@ extension ChatGPTAccounts.Storage {
                 item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
                 status = SecItemAdd(item as CFDictionary, nil)
             }
-            // An app without a Keychain access group entitlement gets errSecMissingEntitlement (-34018).
-            if status == errSecMissingEntitlement { throw ChatGPTSignInError.storageUnavailable }
-            guard status == errSecSuccess else { throw ChatGPTSignInError.storage }
+            guard status == errSecSuccess else { throw ChatGPTSignInError.storage(status) }
         })
     }
 }
