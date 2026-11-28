@@ -114,21 +114,26 @@ enum DesignFixtures {
     static func agentChat(_ name: Name) -> RemoteAgentChat {
         let link = "msgblast://comparison/\(group.uuidString)"
         func at(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }
+        func receipt(_ count: Int, _ names: String, _ minutes: Double) -> RemoteAgentMessage {
+            RemoteAgentMessage(id: UUID(), fromPerson: false, text: count == 1 ? "Sent to 1 agent" : "Sent to \(count) agents", created: at(minutes), note: true, receipt: true, detail: "Sent to \(names)")
+        }
         var messages = [
             RemoteAgentMessage(id: UUID(), fromPerson: true, text: "Ask Claude, ChatGPT and Muse which pasta shape suits pesto best", created: at(182)),
-            RemoteAgentMessage(id: UUID(), fromPerson: false, text: "Sent to Claude, ChatGPT and Muse", created: at(182), note: true),
-            RemoteAgentMessage(id: UUID(), fromPerson: false, text: "All three replied:\n\n- **Claude** and **Muse** pick trofie: the twists hold the sauce\n- **ChatGPT** prefers linguine, as in Liguria\n\n"
-                + "[Open the comparison](\(link)) · [Claude](\(link)?agent=claude) · [ChatGPT](\(link)?agent=chatgptApp) · [Muse](\(link)?agent=museApp)", created: at(180)),
+            receipt(3, "Claude, ChatGPT and Muse", 182),
+            RemoteAgentMessage(id: UUID(), fromPerson: false, text: "Claude and Muse pick trofie, since its twists hold the sauce. ChatGPT prefers linguine, as in Liguria.\n\n[Open the comparison](\(link))", created: at(180)),
             RemoteAgentMessage(id: UUID(), fromPerson: true, text: "Now ask them for a nut-free pesto", created: at(6)),
+            receipt(3, "Claude, ChatGPT and Muse", 6),
             RemoteAgentMessage(id: UUID(), fromPerson: false, text: "Stopped", created: at(6), note: true),
+            RemoteAgentMessage(id: UUID(), fromPerson: true, text: "Ask Claude only, and keep it short", created: at(5)),
         ]
         switch name {
-        case .agentWorking, .agentFailed: messages.append(RemoteAgentMessage(id: UUID(), fromPerson: true, text: "Ask Claude only, and keep it short", created: at(1)))
+        case .agentWorking, .agentFailed: messages.append(receipt(1, "Claude", 5))
         case .agentSetup: messages = []
-        default: messages.append(contentsOf: [
-            RemoteAgentMessage(id: UUID(), fromPerson: true, text: "Ask Claude only, and keep it short", created: at(5)),
+        default: messages += [
+            receipt(1, "Claude", 5),
             RemoteAgentMessage(id: UUID(), fromPerson: false, text: "[Claude](\(link)?agent=claude) suggests sunflower seeds and extra basil.", created: at(4)),
-        ])
+            RemoteAgentMessage(id: UUID(), fromPerson: false, text: "Demo, simulated replies.", created: at(4), note: true),
+        ]
         }
         var chat = RemoteAgentChat(account: name == .agentSetup ? nil : "Claude Code", state: .idle, messageIDs: messages.map(\.id), messages: messages)
         if name == .agentWorking { chat.state = .working; chat.line = "Sent to 1 agent · waiting for replies…" }

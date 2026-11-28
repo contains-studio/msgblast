@@ -52,6 +52,20 @@ final class AgentChatTests: XCTestCase {
         ])
     }
 
+    func testTimeHeadersSplitTheDayFromTheTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let locale = Locale(identifier: "en_US")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let today = try XCTUnwrap(ProjectionPresenter.timeHeaderParts(now.addingTimeInterval(-600), previous: nil, now: now, calendar: calendar, locale: locale))
+        XCTAssertEqual(today.day, "Today")
+        let older = try XCTUnwrap(ProjectionPresenter.timeHeaderParts(now.addingTimeInterval(-5 * 86_400), previous: nil, now: now, calendar: calendar, locale: locale))
+        XCTAssertTrue(older.time.hasPrefix("at "))
+        let parts = try XCTUnwrap(ProjectionPresenter.timeHeaderParts(now, previous: nil, now: now, calendar: calendar, locale: locale))
+        XCTAssertEqual(ProjectionPresenter.timeHeader(now, previous: nil, now: now, calendar: calendar, locale: locale), "\(parts.day) \(parts.time)", "The joined header is unchanged")
+        XCTAssertNil(ProjectionPresenter.timeHeaderParts(now, previous: now.addingTimeInterval(-60), now: now, calendar: calendar, locale: locale), "Within an hour of the last message there is no header")
+    }
+
     @MainActor func testTheChatIsCachedTheDraftClearsOnceAskedAndForgetClearsBoth() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("mobile-agent-\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: url) }

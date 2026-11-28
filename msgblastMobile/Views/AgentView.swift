@@ -2,9 +2,10 @@ import SwiftUI
 import msgblastMobileKit
 import msgblastRemoteProtocol
 
-/// The Mac's msgblast agent as a Messages conversation: your messages in blue on the right,
-/// its answers in grey on the left, steps as small centred lines, and comparisons as cards.
-/// It runs on the Mac with the account chosen there; this screen only asks and shows.
+/// The Mac's msgblast agent as a Messages conversation: your messages in blue on the right with
+/// their "Sent to" receipt, its short answers in grey on the left, each comparison as its own
+/// link-preview bubble, and steps as small centred lines. It runs on the Mac with the account
+/// chosen there; this screen only asks and shows.
 struct AgentView: View {
     @ObservedObject var app: MobileApp
     @State private var text = ""
@@ -15,6 +16,8 @@ struct AgentView: View {
     @State private var opened: AgentLinkTarget?
     @State private var width: CGFloat = 390
     private static let bottomID = "agent-bottom"
+    /// Messages' incoming grey, in light and dark.
+    static let agentGrey = Color(.systemGray5)
 
     private var chat: RemoteAgentChat? { app.store.agentChat }
     private var messages: [RemoteAgentMessage] { chat?.messages ?? [] }
@@ -24,10 +27,11 @@ struct AgentView: View {
     private var canAsk: Bool { setUp && !working && !asking && connected && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
+        let rows = AgentRow.rows(messages) { app.store.projection.agents[$0]?.displayName }
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(messages.indices, id: \.self) { index in row(index).id(messages[index].id) }
+                    ForEach(rows) { row in self.row(row).padding(.top, row.gapAbove) }
                     statusRows
                     Color.clear.frame(height: 1).id(Self.bottomID)
                 }
@@ -65,52 +69,45 @@ struct AgentView: View {
 
     // MARK: Rows
 
-    /// One message: its time header when one is due, then a bubble or a centred note.
-    @ViewBuilder private func row(_ index: Int) -> some View {
-        let message = messages[index]
-        let previous = index == 0 ? nil : messages[index - 1]
-        let next = index + 1 < messages.count ? messages[index + 1] : nil
-        let header = message.created.flatMap { ProjectionPresenter.timeHeader($0, previous: previous?.created) }
-        let nextHeader = next?.created.flatMap { ProjectionPresenter.timeHeader($0, previous: message.created) }
-        if let header { CentredLine(text: header, weight: .semibold).padding(.top, index == 0 ? 0 : Space.separator).padding(.bottom, Space.separator) }
-        if message.note == true {
-            CentredLine(text: message.text).padding(.vertical, Space.gap)
-        } else {
-            let continues = header == nil && previous.map { Self.sameSide($0, message) } == true
-            let endsRun = nextHeader != nil || next.map { Self.sameSide(message, $0) } != true
-            bubble(message, tail: endsRun)
-                .padding(.top, header != nil || previous == nil ? 0 : continues ? Space.run : Space.runGap)
+    @ViewBuilder private func row(_ row: AgentRow) -> some View {
+        switch row.kind {
+        case .time(let day, let time):
+            (Text(day).fontWeight(.semibold) + Text(" \(time)"))
+                .font(.scaled(Space.threadCaption, relativeTo: .caption2)).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity).padding(.bottom, Space.separator)
+        case .note(let text, let detail):
+            CentredLine(text: text, detail: detail)
+        case .receipt(let text, let detail):
+            ReceiptLine(text: text, detail: detail)
+        case .question(let text):
+            bubble(mine: true, tail: row.tail) { Text(Self.inline(text)).tint(.white) }
+        case .answer(let blocks):
+            bubble(mine: false, tail: row.tail) { answer(blocks) }
+        case .comparison(let id):
+            ComparisonPreview(app: app, id: id, tail: row.tail) { opened = AgentLinkTarget(id: id, agentID: nil) }
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private static func sameSide(_ a: RemoteAgentMessage, _ b: RemoteAgentMessage) -> Bool {
-        a.note != true && b.note != true && a.fromPerson == b.fromPerson
-    }
-
-    @ViewBuilder private func bubble(_ message: RemoteAgentMessage, tail: Bool) -> some View {
-        let mine = message.fromPerson
+    private func bubble<Content: View>(mine: Bool, tail: Bool, @ViewBuilder content: () -> Content) -> some View {
         MaxWidth(width: width * Space.bubbleMax) {
-            Group {
-                if mine { Text(Self.inline(message.text)).tint(.white) } else { reply(message.text) }
-            }
-            .font(.body)
-            .textSelection(.enabled)
-            .padding(.horizontal, Space.bubbleH).padding(.vertical, Space.bubbleV)
-            .background(BubbleShape(mine: mine, tail: tail).fill(mine ? Color("Bubble") : Color(.secondarySystemBackground)))
-            .foregroundStyle(mine ? .white : .primary)
-            .contextMenu { Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text } }
+            content()
+                .font(.body)
+                .textSelection(.enabled)
+                .padding(.horizontal, Space.bubbleH).padding(.vertical, Space.bubbleV)
+                .background(BubbleShape(mine: mine, tail: tail).fill(mine ? Color("Bubble") : Self.agentGrey))
+                .foregroundStyle(mine ? .white : .primary)
         }
         .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
     }
 
-    /// The agent's answer: paragraphs, headings and lists, then a card for each comparison it linked.
-    private func reply(_ text: String) -> some View {
-        let reply = AgentChat.reply(text) { app.store.projection.agents[$0]?.displayName }
-        return VStack(alignment: .leading, spacing: Space.gap) {
-            ForEach(reply.blocks.indices, id: \.self) { index in
-                switch reply.blocks[index] {
+    /// Paragraphs, headings and lists, tightly spaced as a text message.
+    private func answer(_ blocks: [AgentBlock]) -> some View {
+        VStack(alignment: .leading, spacing: Space.tight) {
+            ForEach(blocks.indices, id: \.self) { index in
+                switch blocks[index] {
                 case .paragraph(let text): Text(Self.inline(text))
-                case .heading(let text): Text(Self.inline(text)).font(.headline)
+                case .heading(let text): Text(Self.inline(text)).fontWeight(.semibold)
                 case .item(let text, let marker, let level):
                     HStack(alignment: .firstTextBaseline, spacing: Space.tight + Space.hairline) {
                         Text(marker).foregroundStyle(.secondary)
@@ -119,7 +116,6 @@ struct AgentView: View {
                     .padding(.leading, CGFloat(level) * Space.screen)
                 }
             }
-            ForEach(reply.comparisons, id: \.self) { id in ComparisonCard(app: app, id: id) { opened = AgentLinkTarget(id: id, agentID: nil) } }
         }
     }
 
@@ -127,50 +123,49 @@ struct AgentView: View {
         (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
     }
 
-    /// While working: the step as a centred line and the typing bubble. Otherwise what went wrong, if anything.
+    /// While working, the typing bubble: the steps are the receipts and notes above it. Otherwise
+    /// what went wrong, if anything.
     @ViewBuilder private var statusRows: some View {
         if working {
-            if let line = chat?.line { CentredLine(text: line).padding(.top, Space.separator) }
-            TypingBubble(app: app, agentID: "", name: "msgblast agent", showsAvatar: false).padding(.top, Space.gap)
+            TypingBubble(app: app, agentID: "", name: "msgblast agent", showsAvatar: false).padding(.top, Space.groupGap)
         } else if let notice {
-            CentredLine(text: notice, failed: true).padding(.top, Space.separator)
+            CentredLine(text: notice, failed: true).padding(.top, Space.groupGap)
         } else if !setUp && !messages.isEmpty {
-            CentredLine(text: "Set up the msgblast agent on your Mac").padding(.top, Space.separator)
+            CentredLine(text: "Set up the msgblast agent on your Mac").padding(.top, Space.groupGap)
         } else if chat?.state == .failed, let line = chat?.line {
-            CentredLine(text: line, detail: chat?.detail, failed: true).padding(.top, Space.separator)
+            CentredLine(text: line, detail: chat?.detail, failed: true).padding(.top, Space.groupGap)
         }
     }
 
     // MARK: Composer
 
-    /// Messages' field with a round Send that becomes Stop while the agent works.
+    /// Messages' capsule with Send inside its trailing edge; while the agent works it is Stop.
     private var composer: some View {
-        HStack(alignment: .bottom, spacing: Space.gap) {
-            MessageField(text: $text, placeholder: "Message msgblast agent", focused: $focused)
-                .frame(minHeight: Space.fieldHeight)
-                .background(RoundedRectangle(cornerRadius: Space.fieldHeight / 2, style: .continuous).fill(Color(.secondarySystemBackground)))
+        HStack(alignment: .bottom, spacing: 0) {
+            MessageField(text: $text, placeholder: "msgblast agent", focused: $focused)
                 .disabled(!setUp)
             Button { if working { stop() } else { ask() } } label: { sendLabel }
-            .buttonStyle(.plain)
-            .disabled(!sendEnabled)
-            .accessibilityLabel(working ? "Stop" : "Send")
+                .buttonStyle(.plain)
+                .disabled(!sendEnabled)
+                .accessibilityLabel(working ? "Stop" : "Send")
         }
-        .padding(.horizontal, Space.barEdge).padding(.vertical, Space.barV - (Space.control - Space.fieldHeight) / 2)
+        .frame(minHeight: Space.fieldHeight)
+        .background(Capsule().strokeBorder(Color(.separator)))
+        .padding(.horizontal, Space.barEdge).padding(.vertical, Space.barV)
         .background(.bar)
     }
 
     /// Send asks; while the agent works the same button stops it.
     private var sendEnabled: Bool { working ? connected : canAsk }
     private var sendLabel: some View {
-        let symbol = working ? "stop.fill" : "arrow.up"
-        let fill: AnyShapeStyle = sendEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(.tertiarySystemFill))
-        return Image(systemName: symbol)
-            .font(.system(size: Space.glyph * (working ? 0.7 : 0.85), weight: .semibold))
-            .foregroundStyle(sendEnabled ? Color.white : Color.secondary)
-            .frame(width: Space.fieldHeight, height: Space.fieldHeight)
-            .background(Circle().fill(fill))
-            .frame(width: Space.control, height: Space.control)
-            .contentShape(Circle())
+        Image(systemName: working ? "stop.fill" : "arrow.up")
+            .font(.system(size: Space.glyph * (working ? 0.6 : 0.75), weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: Space.sendInField, height: Space.sendInField)
+            .background(Circle().fill(sendEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(.systemGray4))))
+            // A 44 pt wide target, as tall as the one-line field.
+            .frame(width: Space.control, height: Space.fieldHeight)
+            .contentShape(Rectangle())
     }
 
     private func ask() {
@@ -190,15 +185,85 @@ struct AgentView: View {
     }
 }
 
-/// A small centred line between messages, as Messages shows times and events.
+/// One drawn row: a time header, a bubble, a comparison preview, a receipt or a centred note.
+/// Bubbles of one side form a group: 2 pt apart, 12 pt from the next group, the tail on the last.
+struct AgentRow: Identifiable {
+    enum Kind {
+        case time(day: String, time: String)
+        case question(String)
+        case answer([AgentBlock])
+        case comparison(UUID)
+        case receipt(String, detail: String?)
+        case note(String, detail: String?)
+    }
+    let id: String
+    let kind: Kind
+    var gapAbove: CGFloat = 0
+    var tail = false
+
+    /// The side a bubble sits on, or nil for rows between bubbles.
+    var mine: Bool? {
+        switch kind {
+        case .question: true
+        case .answer, .comparison: false
+        case .time, .receipt, .note: nil
+        }
+    }
+
+    static func rows(_ messages: [RemoteAgentMessage], agentName: (String) -> String?) -> [AgentRow] {
+        var rows: [AgentRow] = []
+        var previous: Date?
+        for message in messages {
+            let key = message.id.uuidString
+            if let created = message.created {
+                if let header = ProjectionPresenter.timeHeaderParts(created, previous: previous) { rows.append(AgentRow(id: "t:" + key, kind: .time(day: header.day, time: header.time))) }
+                previous = created
+            }
+            if message.note == true {
+                rows.append(AgentRow(id: key, kind: message.receipt == true ? .receipt(message.text, detail: message.detail) : .note(message.text, detail: message.detail)))
+            } else if message.fromPerson {
+                rows.append(AgentRow(id: key, kind: .question(message.text)))
+            } else {
+                let reply = AgentChat.reply(message.text, agentName: agentName)
+                if !reply.blocks.isEmpty { rows.append(AgentRow(id: key, kind: .answer(reply.blocks))) }
+                rows += reply.comparisons.map { AgentRow(id: "c:\(key):\($0)", kind: .comparison($0)) }
+            }
+        }
+        return spaced(rows)
+    }
+
+    private static func spaced(_ rows: [AgentRow]) -> [AgentRow] {
+        var rows = rows
+        for index in rows.indices {
+            let side = rows[index].mine
+            let before = index > 0 ? rows[index - 1] : nil
+            let after = index + 1 < rows.count ? rows[index + 1] : nil
+            if let side { rows[index].tail = after?.mine != side }
+            switch (before, side) {
+            case (nil, _): rows[index].gapAbove = 0
+            case (let before?, _) where before.kind.isTime: rows[index].gapAbove = 0
+            case (let before?, let side?) where before.mine == side: rows[index].gapAbove = Space.run
+            case (_, _) where rows[index].kind.isReceipt: rows[index].gapAbove = Space.run
+            default: rows[index].gapAbove = Space.groupGap
+            }
+        }
+        return rows
+    }
+}
+
+private extension AgentRow.Kind {
+    var isTime: Bool { if case .time = self { true } else { false } }
+    var isReceipt: Bool { if case .receipt = self { true } else { false } }
+}
+
+/// A small centred line between messages, as Messages shows events.
 private struct CentredLine: View {
     var text: String
-    var weight: UIFont.Weight = .regular
     var detail: String? = nil
     var failed = false
     var body: some View {
         HStack(spacing: Space.tight) {
-            Text(text).font(.scaled(Space.threadCaption, weight: weight, relativeTo: .caption2))
+            Text(text).font(.scaled(Space.threadCaption, relativeTo: .caption2))
                 .foregroundStyle(failed ? Color.red : Color.secondary)
                 .multilineTextAlignment(.center)
             if let detail { DetailButton(detail: detail).font(.caption) }
@@ -207,35 +272,58 @@ private struct CentredLine: View {
     }
 }
 
-/// A comparison the agent linked: its title, the agents' icons and how many replied. Opens its thread.
-private struct ComparisonCard: View {
+/// "Sent to 3 agents" under your message, right-aligned like Delivered; tap for every name.
+private struct ReceiptLine: View {
+    var text: String
+    var detail: String?
+    @State private var showing = false
+    var body: some View {
+        Text(text).font(.scaled(Space.threadCaption, weight: .medium, relativeTo: .caption2)).foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .contentShape(Rectangle())
+            .onTapGesture { if detail != nil { showing = true } }
+            .popover(isPresented: $showing) { DetailPopover(text: detail ?? text) }
+            .accessibilityLabel(detail ?? text)
+    }
+}
+
+/// A comparison as Messages draws a link preview: its own bubble with the agents' icons on a
+/// tinted strip, then the title and "3 replies · names". Opens its thread.
+private struct ComparisonPreview: View {
     @ObservedObject var app: MobileApp
     let id: UUID
+    let tail: Bool
     let open: () -> Void
     var body: some View {
         let conversation = app.store.projection.conversations[id]
+        let agents = conversation?.agentIDs ?? []
+        let names = agents.map { app.store.projection.agents[$0]?.displayName ?? $0 }
         let replied = Set(app.store.projection.turns(in: id).filter { $0.role == .assistant }.compactMap(\.agentID)).count
+        let count = conversation == nil ? "Open on your Mac" : replied == 1 ? "1 reply" : replied == 0 ? "No replies yet" : "\(replied) replies"
         Button(action: open) {
-            HStack(spacing: Space.gap) {
-                VStack(alignment: .leading, spacing: Space.tight) {
-                    Text(conversation?.title ?? "Comparison").font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
-                    HStack(spacing: Space.tight) {
-                        HStack(spacing: -Space.tight) {
-                            ForEach((conversation?.agentIDs ?? []).prefix(5), id: \.self) { agent in
-                                AgentAvatar(app: app, agentID: agent, name: app.store.projection.agents[agent]?.displayName ?? agent, size: Space.avatarInline)
-                                    .background(Circle().fill(Color(.systemBackground)).padding(-1))
-                            }
-                        }
-                        Text(conversation == nil ? "Open on your Mac" : replied == 1 ? "1 reply" : replied == 0 ? "No replies yet" : "\(replied) replies")
-                            .font(.caption).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: -Space.tight) {
+                    ForEach(agents.prefix(5), id: \.self) { agent in
+                        AgentAvatar(app: app, agentID: agent, name: app.store.projection.agents[agent]?.displayName ?? agent, size: Space.previewIcon)
+                            .background(Circle().fill(Color(.systemBackground)).padding(-Space.hairline))
                     }
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, minHeight: Space.previewStrip)
+                .background(Color.accentColor.opacity(0.12))
+                VStack(alignment: .leading, spacing: Space.hairline) {
+                    Text(conversation?.title ?? "Comparison").font(.subheadline.weight(.semibold)).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(([count] + (names.isEmpty ? [] : [names.formatted(.list(type: .and))])).joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, Space.bubbleH).padding(.vertical, Space.gap)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(Space.inset)
-            .background(RoundedRectangle(cornerRadius: Space.cornerCard, style: .continuous).fill(Color(.systemBackground)))
-            .contentShape(Rectangle())
+            .frame(width: Space.previewWidth)
+            .background(AgentView.agentGrey)
+            .clipShape(BubbleShape(mine: false, tail: false))
+            .background(BubbleShape(mine: false, tail: tail).fill(AgentView.agentGrey))
+            .foregroundStyle(.primary)
+            .contentShape(BubbleShape(mine: false, tail: false))
         }
         .buttonStyle(.plain)
         .disabled(conversation == nil)
