@@ -310,12 +310,19 @@ public actor CodexAgentSession: MsgblastAgentRunner {
         shutDown(opening ? nil : .stopped(lastErrorLine))
     }
 
+    /// Signals Codex's process group without blocking the actor: a cooperative thread never waits for the exit,
+    /// which Foundation notices and reaps by itself. SIGKILL follows after a second if the group is still there.
+    private static func end(_ target: pid_t) {
+        kill(target, SIGTERM)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { if kill(target, 0) == 0 { kill(target, SIGKILL) } }
+    }
+
     /// Ends the app-server's whole process group. The saved thread ID stays, so the next turn resumes it.
     private func shutDown(_ reason: CodexAgentSessionError?) {
         if let reason { finishTurn(.failed(reason.errorDescription ?? "")) }
         for id in Array(pending.keys) { resolve(id, .failure(reason ?? .stopped(lastErrorLine))) }
         try? input?.close()
-        if let process { AgentProcess.stop(process, group: group) }
+        if let process { Self.end(group.map { -$0 } ?? process.processIdentifier) }
         if let directory { try? FileManager.default.removeItem(at: directory) }
         process = nil; group = nil; input = nil; directory = nil
     }
