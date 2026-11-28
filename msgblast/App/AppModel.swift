@@ -241,7 +241,7 @@ final class AppModel: ObservableObject {
         return DemoAgentRunner(agents: agents, comparisonID: comparison.id) { [weak self] answered in
             Task { @MainActor in
                 if answered { self?.msgblastAgent.note("Demo, simulated replies.") }
-                else { self?.msgblastAgent.note("Sent to \(names.count) agents", receipt: true, detail: "Sent to \(names.formatted(.list(type: .and)))") }
+                else { self?.msgblastAgent.note(names.count == 1 ? "Sent to \(names[0])" : "Sent to \(names.count) agents", receipt: true, detail: "Sent to \(names.formatted(.list(type: .and)))") }
             }
         }
     }
