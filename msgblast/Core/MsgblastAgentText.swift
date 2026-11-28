@@ -20,6 +20,7 @@ public enum MsgblastAgentText {
             }
             let rendered = NSMutableAttributedString()
             let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 2
             if !prefix.isEmpty {
                 let start = CGFloat(indent / 2) * 16, hang = start + 18
                 paragraph.firstLineHeadIndent = start

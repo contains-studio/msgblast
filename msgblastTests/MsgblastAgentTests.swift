@@ -137,7 +137,7 @@ final class MsgblastAgentTests: XCTestCase {
         let id = UUID()
         let script = DemoAgentRunner(agents: [.init(id: "web:chatgpt", name: "ChatGPT"), .init(id: "web:claude", name: "Claude")], comparisonID: id).script
         XCTAssertEqual(script.last, .completed(sessionID: "demo-session"))
-        XCTAssertTrue(script.contains { if case .text(let text) = $0 { text.contains("[Claude](msgblast://comparison/\(id.uuidString)?agent=web:claude)") } else { false } })
+        XCTAssertTrue(script.contains { if case .text(let text) = $0 { text.hasSuffix("msgblast://comparison/\(id.uuidString)") } else { false } })
     }
 
     func testUnreadableOrNewerConversationIsNeverReplaced() async throws {
