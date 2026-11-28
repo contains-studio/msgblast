@@ -180,7 +180,7 @@ sign-in or token.
   turn already running), and `agentSendsStopped` refuses it while agent sends are stopped
   on the Mac. It is never retried; its own sends go through the outside-agent tools.
 - The Mac sends changes at most every 150 ms, read after they happen, with the same step
-  line the bar shows ("Sent to 3 agents · waiting for replies…"). Nothing is sent while
+  line the bar shows ("Waiting for 3 replies…"). Nothing is sent while
   the Mac is locked; the next update after unlock carries what changed.
 - Each message carries the Mac's `created` time and its `note`, `receipt` and `detail`, so
   "Stopped" is a centred line and "Sent to 3 agents" a receipt under your message (every
