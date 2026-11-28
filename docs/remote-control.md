@@ -171,7 +171,8 @@ sign-in or token.
   wrong, with the full text as `detail`), the newest message ids, and the messages that
   changed since the last update. The Mac sends all of them after each subscribe. Each
   message may carry when it was written (`created`) and whether it is a centred status
-  line such as "Stopped" (`note`); older Macs send neither.
+  line such as "Stopped" (`note`). A `receipt` note ("Sent to 3 agents") belongs under the
+  person's message before it, with the full list as `detail`. Older Macs send none of these.
 - It is not in the event journal, so it has no `seq`, and an older phone ignores it. A Mac
   that never sends one has no agent, and answers both commands `unsupported`.
 - `agentSendsStopped` refuses a send while agent sends are stopped on the Mac.

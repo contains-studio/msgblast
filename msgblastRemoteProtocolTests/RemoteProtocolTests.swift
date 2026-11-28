@@ -97,10 +97,12 @@ final class RemoteProtocolCodingTests: XCTestCase {
         try roundTrip(RemoteAgentChat(account: nil, state: .failed, line: "Couldn't start", detail: "The CLI is missing.", messageIDs: [], messages: []))
         let stopped = RemoteAgentMessage(id: UUID(), fromPerson: false, text: "Stopped", created: date, note: true)
         try roundTrip(stopped)
+        try roundTrip(RemoteAgentMessage(id: UUID(), fromPerson: false, text: "Sent to 3 agents", created: date, note: true, receipt: true, detail: "Sent to Codex CLI, ChatGPT and Claude"))
         // A message from a Mac without dates or notes still decodes, as a bubble with no time.
         let plain = try RemoteProtocol.decoder().decode(RemoteAgentMessage.self, from: Data(#"{"id":"\#(UUID().uuidString)","fromPerson":false,"text":"Hi"}"#.utf8))
         XCTAssertNil(plain.created)
         XCTAssertNil(plain.note)
+        XCTAssertNil(plain.receipt)
         // A newer Mac's state stays readable, and is never mistaken for working.
         let newer = try RemoteProtocol.decoder().decode(RemoteAgentChat.self, from: Data(#"{"state":"dreaming","messageIDs":[],"messages":[]}"#.utf8))
         XCTAssertEqual(newer.state.rawValue, "dreaming")
