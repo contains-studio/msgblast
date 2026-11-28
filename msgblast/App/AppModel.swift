@@ -130,6 +130,10 @@ final class AppModel: ObservableObject {
     @Published var paneFocus: PaneFocus?
     /// A comparison the msgblast agent opened. Showing it keeps the window's size.
     @Published var keepsWindowFrame: UUID?
+    /// The comparison opened from the msgblast agent, for its back button and header.
+    @Published var agentOrigin: MsgblastAgentOrigin?
+    /// Where on screen the card that opened it was, so the comparison grows from there.
+    var agentZoomPoint: CGPoint?
     /// A Settings page title to open, such as "CLI tools" for Connect with ChatGPT.
     @Published var settingsPageRequest: String?
     lazy var agentControl = AgentControlListener(directory: local.url.deletingLastPathComponent(), host: self)
