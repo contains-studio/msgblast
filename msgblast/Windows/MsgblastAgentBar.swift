@@ -110,7 +110,7 @@ struct MsgblastAgentPanel: View {
         .background(Color(nsColor: .textBackgroundColor))
         .onChange(of: expanded, initial: true) { _, open in
             markSeen()
-            if open { composing = true }
+            composing = open
         }
         .onChange(of: agent.conversation.messages) { _, _ in markSeen() }
         .task { await accounts.discover(); await accounts.refreshAccounts(); await chatGPT.load() }
