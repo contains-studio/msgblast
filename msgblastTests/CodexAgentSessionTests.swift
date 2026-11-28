@@ -5,6 +5,17 @@ import XCTest
 final class CodexAgentSessionTests: XCTestCase {
     private let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("scripts/fixtures/codex_app_server.py")
+    private let watchdog = Watchdog()
+
+    override func setUp() {
+        super.setUp()
+        watchdog.start(name)
+    }
+
+    override func tearDown() {
+        watchdog.stop()
+        super.tearDown()
+    }
 
     func testTurnStreamsRepliesAndToolsWithLockedDownConfigAndResumesTheThread() async throws {
         let directory = try makeDirectory(), home = directory.appendingPathComponent("managed-home")
@@ -144,6 +155,7 @@ final class CodexAgentSessionTests: XCTestCase {
     private func makeDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("msgblast-CodexAgent-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        watchdog.directory = directory
         return directory
     }
 
@@ -159,4 +171,28 @@ final class CodexAgentSessionTests: XCTestCase {
 private actor Received {
     var events: [MsgblastAgentEvent] = []
     func append(_ event: MsgblastAgentEvent) { events.append(event) }
+}
+
+/// Ends a stuck test after 90 seconds instead of letting it hold CI for an hour. It runs on a Dispatch timer,
+/// so it fires even when every Swift concurrency thread is blocked, and it names the last fixture requests.
+private final class Watchdog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var timer: DispatchSourceTimer?, folder: URL?
+    var directory: URL? {
+        get { lock.withLock { folder } }
+        set { lock.withLock { folder = newValue } }
+    }
+
+    func start(_ test: String) {
+        let timer = DispatchSource.makeTimerSource(queue: .global())
+        timer.schedule(deadline: .now() + 90)
+        timer.setEventHandler { [self] in
+            let log = directory.flatMap { try? String(contentsOf: $0.appendingPathComponent("requests.jsonl"), encoding: .utf8) } ?? ""
+            fatalError("\(test) didn't finish within 90 seconds. Last fixture requests: \(log.split(separator: "\n").suffix(4))")
+        }
+        lock.withLock { self.timer = timer }
+        timer.resume()
+    }
+
+    func stop() { lock.withLock { timer?.cancel(); timer = nil } }
 }
