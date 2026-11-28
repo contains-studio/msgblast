@@ -296,6 +296,8 @@ struct MainView: View {
                         .opacity(agentExpanded ? 1 : 0).allowsHitTesting(agentExpanded).accessibilityHidden(!agentExpanded)
                 }
                 .animation(.snappy(duration: 0.32), value: agentExpanded)
+                // Both layers stay mounted, so the hidden one would otherwise keep keyboard focus.
+                .onChange(of: agentExpanded) { NSApp.keyWindow?.makeFirstResponder(nil) }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { agentArea = $0 }
             }.navigationTitle("")
             }
