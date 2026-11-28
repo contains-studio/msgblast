@@ -326,12 +326,15 @@ extension SideChatModelCheck {
         precondition(asked.outcome == .applied, "\(asked)")
         try await waitUntil { chats().last?.state == .working && chats().last?.line != nil }
         // About ten seconds of scripted Demo events, waited for in two steps.
-        try await waitUntil { chats().last?.messageIDs.count == 2 }
+        try await waitUntil { (chats().last?.messageIDs.count ?? 0) >= 2 }
         try await waitUntil { chats().last?.state == .idle }
-        let ids = chats().last!.messageIDs
-        var text: [UUID: String] = [:]
-        for chat in chats() { for message in chat.messages { text[message.id] = message.text } }
-        precondition(ids.count == 2 && text[ids[1]]?.contains("msgblast://comparison/") == true, "The reply streamed to the phone: \(ids.compactMap { text[$0] })")
+        // The phone rebuilds the conversation from the incremental updates: the question, its
+        // receipt under it, the answer with its comparison link, and the Demo note.
+        var known: [UUID: RemoteAgentMessage] = [:]
+        for chat in chats() { for message in chat.messages { known[message.id] = message } }
+        let shown = chats().last!.messageIDs.compactMap { known[$0] }
+        precondition(shown.first?.fromPerson == true && shown.contains { $0.receipt == true && $0.note == true && $0.detail != nil }
+                     && shown.contains { !$0.fromPerson && $0.note != true && $0.text.contains("msgblast://comparison/") }, "The turn streamed to the phone: \(shown.map(\.text))")
         let again = try await ask(.sendToAgent(text: "Again"))
         precondition(again.outcome == .applied, "\(again)")
         try await waitUntil { chats().last?.state == .working }
