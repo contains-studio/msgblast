@@ -67,9 +67,9 @@ public final class MsgblastAgentController: ObservableObject {
     }
 
     /// Adds a step line, such as "Sent to Codex CLI and Claude Code", to the turn that is running.
-    public func note(_ text: String) {
+    public func note(_ text: String, receipt: Bool? = nil, detail: String? = nil) {
         guard isWorking else { return }
-        conversation.messages.append(MsgblastAgentMessage(role: .agent, text: text, note: true))
+        conversation.messages.append(MsgblastAgentMessage(role: .agent, text: text, note: true, receipt: receipt, detail: detail))
         save()
     }
 
