@@ -73,6 +73,13 @@ public final class MsgblastAgentController: ObservableObject {
         save()
     }
 
+    /// The receipt under the person's message: "Sent to Codex CLI" or "Sent to 3 agents", with every name in `detail`.
+    public func noteSent(to names: [String]) {
+        guard !names.isEmpty else { return }
+        note(names.count == 1 ? "Sent to \(names[0])" : "Sent to \(names.count) agents",
+             receipt: true, detail: "Sent to \(names.formatted(.list(type: .and)))")
+    }
+
     /// Stops the current turn. Anything already submitted stays submitted.
     public func stop() async {
         guard isWorking, let runner else { return }

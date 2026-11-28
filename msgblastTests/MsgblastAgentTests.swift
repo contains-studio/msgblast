@@ -97,6 +97,19 @@ final class MsgblastAgentTests: XCTestCase {
         XCTAssertEqual(controller.conversation.messages.map(\.role), [.person, .agent])
     }
 
+    func testSentReceiptNamesOneAgentAndCountsSeveral() async {
+        let demo = DemoAgentRunner(agents: [.init(id: "web:chatgpt", name: "ChatGPT")], comparisonID: UUID(), pause: .seconds(30))
+        let controller = MsgblastAgentController(store: MsgblastAgentStore(directory: directory)) { _, _ in demo }
+        await controller.choose(.claude)
+        controller.send("Ask")
+        controller.noteSent(to: ["ChatGPT"])
+        controller.noteSent(to: ["Codex CLI", "ChatGPT"])
+        let receipts = controller.conversation.messages.filter { $0.receipt == true }
+        XCTAssertEqual(receipts.map(\.text), ["Sent to ChatGPT", "Sent to 2 agents"])
+        XCTAssertEqual(receipts.last?.detail, "Sent to Codex CLI and ChatGPT")
+        await controller.stop()
+    }
+
     func testRepliesRenderMarkdownListsHeadingsAndLinks() {
         let link = "msgblast://comparison/\(UUID().uuidString)"
         let text = MsgblastAgentText.render("## Summary\n- **Codex** agrees\n  - nested\n2. [Open](\(link))\nPlain - not a list")
