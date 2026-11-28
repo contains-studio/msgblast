@@ -25,6 +25,13 @@ struct AgentsWorkspaceView: View {
     /// While the msgblast agent is open over this view, its grid and columns' controls are hidden too.
     @AppStorage(MsgblastAgentLayout.expandedKey) private var agentExpanded = false
     private var hiddenByAgent: Bool { agentExpanded && windowComparisonID == nil }
+    /// The shown comparison came from a msgblast agent card, so it offers the way back.
+    private var agentOrigin: MsgblastAgentOrigin? {
+        guard windowComparisonID == nil, showingComparison, let origin = model.agentOrigin,
+              origin.comparisonID == nativeComparison?.id else { return nil }
+        return origin
+    }
+    @State private var showsAgentContext = false
     private var sending: Bool { model.busy || model.webBroadcastBusy || web.sessions.contains { $0.isSending } }
     private var canUseOtherRecipients: Bool {
         !model.busy && model.webBroadcastBusy && model.webBroadcastReplyGate.canBrowseWhileWaiting &&
@@ -117,6 +124,18 @@ struct AgentsWorkspaceView: View {
                         .disabled(sending)
                 }
             }
+            if agentOrigin != nil && !hiddenByAgent {
+                ToolbarItem(placement: .navigation) {
+                    Button { agentExpanded = true } label: {
+                        Label("msgblast agent", systemImage: "chevron.left")
+                            .labelStyle(.titleAndIcon)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                    }
+                    .help("Back to the msgblast agent (⌘4)")
+                    .accessibilityLabel("Back to msgblast agent")
+                }
+            }
             if windowComparisonID == nil && !model.state.comparisons.isEmpty { ToolbarItem(placement: .navigation) {
                 Button {
                     model.requestNewBlast()
@@ -171,8 +190,30 @@ struct AgentsWorkspaceView: View {
     private var comparisonChatCount: Int { displayedSessions.count + displayedMembers.count + unsentMessageAgents.count }
 
     private var comparisonPanes: some View {
-        chatColumns
-            .background(ChatWindowFrame(chatCount: comparisonChatCount, enabled: !preservesWindowFrame && model.keepsWindowFrame != nativeComparison?.id))
+        VStack(spacing: 0) {
+            if showsAgentContext, let question = agentOrigin?.question {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                    Text("From msgblast agent · “\(question)”").lineLimit(1).truncationMode(.tail)
+                }
+                .font(.callout).foregroundStyle(.secondary)
+                .padding(.horizontal, 18).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.bar)
+                .overlay(alignment: .bottom) { Divider() }
+                .transition(.opacity)
+            }
+            chatColumns
+                .background(ChatWindowFrame(chatCount: comparisonChatCount, enabled: !preservesWindowFrame && model.keepsWindowFrame != nativeComparison?.id))
+        }
+        // Shown for a few seconds each time the person arrives from the msgblast agent.
+        .task(id: agentExpanded ? nil : agentOrigin?.comparisonID) {
+            guard agentOrigin != nil else { return showsAgentContext = false }
+            withAnimation(.snappy) { showsAgentContext = true }
+            // A cancelled wait means the person left; the next arrival shows it again.
+            guard (try? await Task.sleep(for: .seconds(6))) != nil else { return }
+            withAnimation(.snappy) { showsAgentContext = false }
+        }
     }
 
     private var chatColumns: some View {

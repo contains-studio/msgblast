@@ -187,6 +187,13 @@ struct MainView: View {
     @State private var selection = DetailSelection.agents
     @State private var showingComparison: Bool
     @AppStorage(MsgblastAgentLayout.expandedKey) private var agentExpanded = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var agentArea = CGRect.zero
+    /// Where the comparison grows from: the card that opened it, or the middle.
+    private var zoomAnchor: UnitPoint {
+        guard let point = model.agentZoomPoint, agentArea.width > 0, agentArea.height > 0 else { return .center }
+        return UnitPoint(x: (point.x - agentArea.minX) / agentArea.width, y: (point.y - agentArea.minY) / agentArea.height)
+    }
     private var sidebarSelectionColor: Color { Color.primary.opacity(controlActiveState == .inactive ? 0.06 : 0.10) }
     private var sidebarIconColor: Color { controlActiveState == .inactive ? .secondary : .accentColor }
     private var showingAgents: Bool { selection == .agents && !showingComparison }
@@ -278,13 +285,18 @@ struct MainView: View {
                 }
                 StatusBanners(model: model)
                 // The agent threads stay loaded under the open msgblast agent, so their pages and app sessions keep going.
+                // Both stay loaded, so the conversation keeps its scroll position. Opening a comparison from a card
+                // zooms the comparison out of the card, as Messages opens a thread; going back reverses it.
                 ZStack {
                     AgentsWorkspaceView(model: model, web: model.webAgents, showingComparison: $showingComparison, newBlastRequest: model.newBlastRequest, captureLayout: captureLayout)
+                        .scaleEffect(agentExpanded && !reduceMotion ? 0.85 : 1, anchor: zoomAnchor)
                         .opacity(agentExpanded ? 0 : 1).allowsHitTesting(!agentExpanded).accessibilityHidden(agentExpanded)
-                    if agentExpanded {
-                        MsgblastAgentPanel(model: model, agent: model.msgblastAgent, accounts: model.personalAgent, activity: model.agentSendActivity, chatGPT: model.chatGPTConnection)
-                    }
+                    MsgblastAgentPanel(model: model, agent: model.msgblastAgent, accounts: model.personalAgent, activity: model.agentSendActivity, chatGPT: model.chatGPTConnection)
+                        .scaleEffect(agentExpanded || reduceMotion ? 1 : 1.04, anchor: zoomAnchor)
+                        .opacity(agentExpanded ? 1 : 0).allowsHitTesting(agentExpanded).accessibilityHidden(!agentExpanded)
                 }
+                .animation(.snappy(duration: 0.32), value: agentExpanded)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { agentArea = $0 }
             }.navigationTitle("")
             }
         }

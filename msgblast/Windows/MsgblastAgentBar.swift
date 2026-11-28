@@ -91,6 +91,7 @@ struct MsgblastAgentPanel: View {
     @AppStorage(MsgblastAgentLayout.expandedKey) private var expanded = false
     @AppStorage(MsgblastAgentLayout.seenReplyKey) private var seenReply = ""
     @State private var draft = ""
+    @FocusState private var composing: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -122,17 +123,23 @@ struct MsgblastAgentPanel: View {
                     .frame(maxWidth: 820).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             Divider()
-            MsgblastAgentComposer(agent: agent, draft: $draft, send: send)
+            MsgblastAgentComposer(agent: agent, draft: $draft, focus: $composing, send: send)
                 .frame(maxWidth: 820).frame(maxWidth: .infinity)
                 .background(.bar)
         }
         .background(Color(nsColor: .textBackgroundColor))
-        .onAppear(perform: markSeen)
+        // The panel stays loaded while collapsed, so the keyboard follows it in and out.
+        .onChange(of: expanded, initial: true) { _, open in
+            markSeen()
+            composing = open
+        }
         .onChange(of: agent.conversation.messages) { _, _ in markSeen() }
         .task { await accounts.discover(); await accounts.refreshAccounts(); await chatGPT.load() }
     }
 
+    /// Only while open: the panel stays loaded under the agents when collapsed.
     private func markSeen() {
+        guard expanded else { return }
         if let last = agent.conversation.messages.last(where: { $0.role == .agent && $0.note != true }) { seenReply = last.id.uuidString }
     }
 
@@ -145,12 +152,28 @@ struct MsgblastAgentPanel: View {
     }
 }
 
+/// The comparison the person opened from the msgblast agent, and the question that led to it.
+struct MsgblastAgentOrigin: Equatable {
+    let comparisonID: UUID
+    let question: String?
+}
+
+extension MsgblastAgentController {
+    /// The person's question before the newest reply that links `comparison`.
+    func question(linking comparison: UUID) -> String? {
+        let messages = conversation.messages
+        guard let reply = messages.lastIndex(where: { $0.role == .agent && $0.text.contains(comparison.uuidString) }) else { return nil }
+        return messages[..<reply].last { $0.role == .person }?.text
+    }
+}
+
 extension AppModel {
     /// Opens a comparison link in the grid and scrolls to its `agent`, collapsing the msgblast agent so the
     /// comparison shows. https opens in the browser; anything else is ignored.
     func openAgentLink(_ url: URL) {
         guard url.scheme == "msgblast" else { if url.scheme == "https" { NSWorkspace.shared.open(url) }; return }
         guard url.host == "comparison", let id = UUID(uuidString: url.lastPathComponent), comparison(id) != nil else { return }
+        agentOrigin = MsgblastAgentOrigin(comparisonID: id, question: msgblastAgent.question(linking: id))
         UserDefaults.standard.set(false, forKey: MsgblastAgentLayout.expandedKey)
         keepsWindowFrame = id
         coordinator?.open(id)
@@ -276,11 +299,15 @@ private struct ComparisonCard: View {
     @ObservedObject var model: AppModel
     let comparison: Comparison
     let open: () -> Void
+    @State private var center = CGPoint.zero
 
     var body: some View {
         let sessions = comparison.resolvedWebAgentIDs.compactMap { id in model.webAgents.sessions.first { $0.id == id } }
         let replies = model.controlTranscript(comparison).filter { !$0.outgoing }.count
-        Button(action: open) {
+        Button {
+            model.agentZoomPoint = center
+            open()
+        } label: {
             HStack(spacing: 10) {
                 HStack(spacing: -6) {
                     ForEach(sessions.prefix(4), id: \.id) { session in
@@ -303,6 +330,7 @@ private struct ComparisonCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onGeometryChange(for: CGPoint.self) { let frame = $0.frame(in: .global); return CGPoint(x: frame.midX, y: frame.midY) } action: { center = $0 }
         .accessibilityLabel("Open comparison \(comparison.title), \(replies) replies")
     }
 }
@@ -329,6 +357,7 @@ struct MsgblastAgentTyping: View {
 struct MsgblastAgentComposer: View {
     @ObservedObject var agent: MsgblastAgentController
     @Binding var draft: String
+    var focus: FocusState<Bool>.Binding
     let send: () -> Void
 
     var body: some View {
@@ -336,6 +365,7 @@ struct MsgblastAgentComposer: View {
         HStack(spacing: 8) {
             TextField("Message msgblast agent", text: $draft)
                 .textFieldStyle(.plain)
+                .focused(focus)
                 .onSubmit { if !agent.isWorking { send() } }
                 .padding(.horizontal, 12).padding(.vertical, 7)
                 .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(Color.secondary.opacity(0.35)))
