@@ -16,6 +16,7 @@ struct AgentView: View {
     @State private var opened: AgentLinkTarget?
     @State private var width: CGFloat = 390
     private static let bottomID = "agent-bottom"
+    static let setUpText = "Open msgblast on your Mac and choose Claude Code or ChatGPT for the msgblast agent"
     /// Messages' incoming grey, in light and dark.
     static let agentGrey = Color(.systemGray5)
 
@@ -24,6 +25,14 @@ struct AgentView: View {
     private var working: Bool { chat?.state == .working }
     private var setUp: Bool { chat?.account != nil }
     private var connected: Bool { app.connection.state.canSend && !app.store.projection.macLocked }
+    /// What went wrong with the last turn: its short line and the Mac's full text.
+    private var failure: (line: String, detail: String?)? {
+        if let notice { return (notice, nil) }
+        guard chat?.state == .failed, let line = chat?.line else { return nil }
+        return (line, chat?.detail)
+    }
+    /// The question a failure belongs to: your last one, as Messages marks the message that wasn't delivered.
+    private var failedQuestionID: String? { failure == nil ? nil : messages.last(where: { $0.fromPerson })?.id.uuidString }
     private var canAsk: Bool { setUp && !working && !asking && connected && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
@@ -47,8 +56,10 @@ struct AgentView: View {
                 ContentUnavailableView {
                     Label("msgblast agent", systemImage: "sparkles")
                 } description: {
-                    Text(setUp ? "Asks your agents and sums up their replies" : "Set up the msgblast agent on your Mac")
+                    Text(setUp ? "Asks your agents and sums up their replies" : Self.setUpText)
                 }
+                // Up from the composer, so it sits in the middle of the empty transcript.
+                .padding(.bottom, Space.section * 2)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { composer }
@@ -80,7 +91,10 @@ struct AgentView: View {
         case .receipt(let text, let detail):
             ReceiptLine(text: text, detail: detail)
         case .question(let text):
-            bubble(mine: true, tail: row.tail) { Text(Self.inline(text)).tint(.white) }
+            HStack(alignment: .center, spacing: Space.beside) {
+                bubble(mine: true, tail: row.tail) { Text(Self.inline(text)).tint(.white) }
+                if row.id == failedQuestionID, let failure { NotDeliveredMark(reason: failure) }
+            }
         case .answer(let blocks):
             bubble(mine: false, tail: row.tail) { answer(blocks) }
         case .comparison(let id):
@@ -128,31 +142,32 @@ struct AgentView: View {
     @ViewBuilder private var statusRows: some View {
         if working {
             TypingBubble(app: app, agentID: "", name: "msgblast agent", showsAvatar: false).padding(.top, Space.groupGap)
-        } else if let notice {
-            CentredLine(text: notice, failed: true).padding(.top, Space.groupGap)
+        } else if let failure {
+            CentredLine(text: failure.line, detail: failure.detail, failed: true).padding(.top, Space.groupGap)
         } else if !setUp && !messages.isEmpty {
-            CentredLine(text: "Set up the msgblast agent on your Mac").padding(.top, Space.groupGap)
-        } else if chat?.state == .failed, let line = chat?.line {
-            CentredLine(text: line, detail: chat?.detail, failed: true).padding(.top, Space.groupGap)
+            CentredLine(text: Self.setUpText).padding(.top, Space.groupGap)
         }
     }
 
     // MARK: Composer
 
     /// Messages' capsule with Send inside its trailing edge; while the agent works it is Stop.
+    /// No band behind it: the transcript scrolls softly under the capsule's own material.
+    /// Without an account it is dimmed and disabled.
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 0) {
             MessageField(text: $text, placeholder: "msgblast agent", focused: $focused)
-                .disabled(!setUp)
             Button { if working { stop() } else { ask() } } label: { sendLabel }
                 .buttonStyle(.plain)
                 .disabled(!sendEnabled)
                 .accessibilityLabel(working ? "Stop" : "Send")
         }
         .frame(minHeight: Space.fieldHeight)
-        .background(Capsule().strokeBorder(Color(.separator)))
+        .background(.bar, in: Capsule())
+        .overlay(Capsule().strokeBorder(Color(.separator)))
+        .disabled(!setUp)
+        .opacity(setUp ? 1 : 0.5)
         .padding(.horizontal, Space.barEdge).padding(.vertical, Space.barV)
-        .background(.bar)
     }
 
     /// Send asks; while the agent works the same button stops it.
@@ -163,8 +178,8 @@ struct AgentView: View {
             .foregroundStyle(.white)
             .frame(width: Space.sendInField, height: Space.sendInField)
             .background(Circle().fill(sendEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color(.systemGray4))))
-            // A 44 pt wide target, as tall as the one-line field.
-            .frame(width: Space.control, height: Space.fieldHeight)
+            // A 44 pt wide target as tall as one line of the field, so Send centres on its last line at every text size.
+            .frame(width: Space.control, height: UIFont.preferredFont(forTextStyle: .body).lineHeight + 2 * Space.gap)
             .contentShape(Rectangle())
     }
 
@@ -256,16 +271,35 @@ private extension AgentRow.Kind {
     var isReceipt: Bool { if case .receipt = self { true } else { false } }
 }
 
+/// Messages' red Not Delivered mark beside your last message when the turn failed; tap for the reason.
+private struct NotDeliveredMark: View {
+    var reason: (line: String, detail: String?)
+    @State private var showing = false
+    var body: some View {
+        Button { showing = true } label: {
+            Image(systemName: "exclamationmark.circle.fill").font(.title3).foregroundStyle(.red)
+                .frame(width: Space.control, height: Space.control)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Not done: \(reason.line)")
+        .popover(isPresented: $showing) { DetailPopover(text: [reason.line, reason.detail].compactMap { $0 }.joined(separator: "\n\n")) }
+    }
+}
+
 /// A small centred line between messages, as Messages shows events.
 private struct CentredLine: View {
     var text: String
     var detail: String? = nil
     var failed = false
+    @State private var showing = false
     var body: some View {
         HStack(spacing: Space.tight) {
             Text(text).font(.scaled(Space.threadCaption, relativeTo: .caption2))
                 .foregroundStyle(failed ? Color.red : Color.secondary)
                 .multilineTextAlignment(.center)
+                // A failure's line shows its reason too, like the mark beside the message.
+                .onTapGesture { if failed { showing = true } }
+                .popover(isPresented: $showing) { DetailPopover(text: [text, detail].compactMap { $0 }.joined(separator: "\n\n")) }
             if let detail { DetailButton(detail: detail).font(.caption) }
         }
         .frame(maxWidth: .infinity)
@@ -302,7 +336,7 @@ private struct ComparisonPreview: View {
         let count = conversation == nil ? "Open on your Mac" : replied == 1 ? "1 reply" : replied == 0 ? "No replies yet" : "\(replied) replies"
         Button(action: open) {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: -Space.tight) {
+                HStack(spacing: -Space.hairline) {
                     ForEach(agents.prefix(5), id: \.self) { agent in
                         AgentAvatar(app: app, agentID: agent, name: app.store.projection.agents[agent]?.displayName ?? agent, size: Space.previewIcon)
                             .background(Circle().fill(Color(.systemBackground)).padding(-Space.hairline))

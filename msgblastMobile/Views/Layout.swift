@@ -95,11 +95,11 @@ enum Space {
     /// The red Not sent mark beside a bubble.
     static let notSentMark: CGFloat = 20
     /// The msgblast agent: 12 pt between groups; a comparison is its own link-preview bubble,
-    /// 260 pt wide over a 64 pt tinted strip of 30 pt agent icons; Send sits in the field as a 28 pt circle.
+    /// 260 pt wide over a 64 pt tinted strip of 40 pt agent icons; Send sits in the field as a 28 pt circle.
     static let groupGap: CGFloat = 12
     static let previewWidth: CGFloat = 260
     static let previewStrip: CGFloat = 64
-    static let previewIcon: CGFloat = 30
+    static let previewIcon: CGFloat = 40
     static let sendInField: CGFloat = 28
     /// Typing bubble: 7 pt dots 4 pt apart, 36 pt tall.
     static let typingDot: CGFloat = 7
