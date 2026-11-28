@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import msgblastCore
 
@@ -189,18 +190,38 @@ final class ChatGPTTokenSharingTests: XCTestCase {
         XCTAssertFalse(saved.values.contains { String(decoding: $0, as: UTF8.self).contains("r1") }, "no token is kept after disconnecting")
     }
 
-    /// An ad-hoc signed copy gets -34018 on every Keychain write: showing Settings must still work, and
-    /// starting a sign-in must say why it cannot, before any browser opens.
-    func testMissingKeychainEntitlementIsReportedBeforeSignIn() async {
-        let accounts = ChatGPTAccounts(storage: .init(read: { _ in nil }, write: { _, _ in throw ChatGPTSignInError.storageUnavailable }))
+    /// A Keychain that refuses writes: showing Settings still works, and starting a sign-in says why it cannot,
+    /// with the Keychain's status, before any browser opens.
+    func testRefusedKeychainWriteIsReportedBeforeSignIn() async {
+        let accounts = ChatGPTAccounts(storage: .init(read: { _ in nil }, write: { _, _ in throw ChatGPTSignInError.storage(errSecMissingEntitlement) }))
         let current = try? await accounts.current()
         XCTAssertNil(current ?? nil)
         do { _ = try await accounts.signInURL(redirect: URL(string: "http://127.0.0.1:1/auth/callback")!); XCTFail() }
-        catch { XCTAssertEqual(error as? ChatGPTSignInError, .storageUnavailable) }
+        catch { XCTAssertEqual(error as? ChatGPTSignInError, .storage(errSecMissingEntitlement)) }
     }
 
-    func testUnreadableStorageIsNotReplaced() async {
-        let accounts = ChatGPTAccounts(storage: .init(read: { _ in throw ChatGPTSignInError.storage }, write: { _, _ in XCTFail("overwrote storage") }))
-        do { _ = try await accounts.current(); XCTFail() } catch { XCTAssertEqual(error as? ChatGPTSignInError, .storage) }
+    /// A saved connection the Keychain will not hand over, such as one saved by another build, is reported with
+    /// its status and never replaced by an empty one, not even when a new sign-in starts.
+    func testUnreadableConnectionIsReportedAndNeverReplaced() async {
+        let accounts = ChatGPTAccounts(storage: .init(read: { _ in throw ChatGPTSignInError.storage(errSecInteractionNotAllowed) },
+                                                      write: { _, _ in XCTFail("overwrote the saved connection") }))
+        do { _ = try await accounts.current(); XCTFail() } catch { XCTAssertEqual(error as? ChatGPTSignInError, .storage(errSecInteractionNotAllowed)) }
+        do { _ = try await accounts.signInURL(redirect: URL(string: "http://127.0.0.1:1/auth/callback")!); XCTFail() }
+        catch { XCTAssertEqual(error as? ChatGPTSignInError, .storage(errSecInteractionNotAllowed)) }
+        XCTAssertTrue(ChatGPTSignInError.storage(errSecInteractionNotAllowed).localizedDescription.contains("-25308"))
+    }
+
+    /// The real Keychain storage: what one launch saves, the next launch reads, and it stays on this Mac.
+    func testKeychainConnectionSurvivesRelaunchAndStaysOnThisMac() throws {
+        let service = "com.msgblast.chatgpt.tests.\(UUID().uuidString)"
+        defer { SecItemDelete([kSecClass: kSecClassGenericPassword, kSecAttrService: service] as CFDictionary) }
+        try ChatGPTAccounts.Storage.keychain(service: service).write("index", Data("first".utf8))
+        try ChatGPTAccounts.Storage.keychain(service: service).write("index", Data("second".utf8))
+        XCTAssertEqual(try ChatGPTAccounts.Storage.keychain(service: service).read("index"), Data("second".utf8))
+        XCTAssertNil(try ChatGPTAccounts.Storage.keychain(service: service).read("registration.oaiapp_none"))
+        var attributes: CFTypeRef?
+        XCTAssertEqual(SecItemCopyMatching([kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecReturnAttributes: true] as CFDictionary, &attributes), errSecSuccess)
+        let item = attributes as? [String: Any]
+        XCTAssertNotEqual(item?[kSecAttrSynchronizable as String] as? Bool, true, "never synced to iCloud Keychain")
     }
 }
