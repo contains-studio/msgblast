@@ -59,7 +59,7 @@ struct MsgblastAgentBar: View {
 }
 
 /// The msgblast agent filling the agents area, in place of the grid, comparison columns and shared composer.
-/// The transcript and composer sit in one centred column, so nothing stretches in a wide window.
+/// As in Messages, the transcript and composer span the area; the bubbles' width cap stops stretching.
 struct MsgblastAgentPanel: View {
     @ObservedObject var model: AppModel
     @ObservedObject var agent: MsgblastAgentController
@@ -70,7 +70,6 @@ struct MsgblastAgentPanel: View {
     @AppStorage(MsgblastAgentLayout.seenReplyKey) private var seenReply = ""
     @State private var draft = ""
     @FocusState private var composing: Bool
-    static let column: CGFloat = 680
 
     var body: some View {
         VStack(spacing: 0) {
@@ -103,9 +102,8 @@ struct MsgblastAgentPanel: View {
                     MsgblastAgentThread(model: model, agent: agent, activity: activity) { model.openAgentLink($0) }
                 }
             }
-            .frame(maxWidth: Self.column).frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             MsgblastAgentComposer(agent: agent, draft: $draft, focus: $composing, send: send)
-                .frame(maxWidth: Self.column).frame(maxWidth: .infinity)
         }
         .background(Color(nsColor: .textBackgroundColor))
         .onChange(of: expanded, initial: true) { _, open in
