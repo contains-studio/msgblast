@@ -294,16 +294,7 @@ struct MsgblastAgentThread: View {
     /// What the agent is doing, for the typing line.
     static func status(agent: MsgblastAgentController, activity: AgentControlActivity) -> String {
         guard case .working(let tool) = agent.status else { return "" }
-        let own = activity.log.entries.first { $0.client == MsgblastAgent.clientName }
-        switch tool {
-        case "msgblast_agents_list": return "Looking at your agents…"
-        case "msgblast_blast_start", "msgblast_blast_follow_up", "msgblast_agent_message": return "Sending…"
-        case "msgblast_blast_wait":
-            guard let count = own?.agentCount else { return "Waiting for replies…" }
-            return "Waiting for \(count == 1 ? "1 reply" : "\(count) replies")…"
-        case "msgblast_comparison_read": return "Reading replies…"
-        default: return "Thinking…"
-        }
+        return MsgblastAgent.stepLine(tool: tool, agentCount: MsgblastAgent.latestAgentCount(activity))
     }
 }
 
@@ -451,7 +442,7 @@ struct MsgblastAgentAccountMenu: View {
             accountSection(.codexLogin, provider: .codex, name: "ChatGPT · Codex")
             chatGPTSection
         } label: {
-            Text(accountName(agent.conversation.account) ?? "Choose account")
+            Text(agent.conversation.account?.displayName ?? "Choose account")
         }
         .menuStyle(.button).buttonStyle(.bordered).controlSize(.small).fixedSize()
         .tint(agent.conversation.account == nil ? Color.accentColor : nil)
@@ -494,14 +485,6 @@ struct MsgblastAgentAccountMenu: View {
         }
     }
 
-    private func accountName(_ account: MsgblastAgentAccount?) -> String? {
-        switch account {
-        case .claude: "Claude Code"
-        case .codexLogin: "ChatGPT · Codex"
-        case .chatGPT: "ChatGPT plan"
-        case nil: nil
-        }
-    }
 }
 
 /// Message text whose links come to `open` instead of the system, so msgblast links never leave the app.

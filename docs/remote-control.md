@@ -175,7 +175,17 @@ sign-in or token.
   person's message before it, with the full list as `detail`. Older Macs send none of these.
 - It is not in the event journal, so it has no `seq`, and an older phone ignores it. A Mac
   that never sends one has no agent, and answers both commands `unsupported`.
-- `agentSendsStopped` refuses a send while agent sends are stopped on the Mac.
+- A phone ask passes the executor's checks (locked, a phone or Mac send in progress,
+  a replayed id) and then the agent bar's (a set-up account, a readable conversation, no
+  turn already running), and `agentSendsStopped` refuses it while agent sends are stopped
+  on the Mac. It is never retried; its own sends go through the outside-agent tools.
+- The Mac sends changes at most every 150 ms, read after they happen, with the same step
+  line the bar shows ("Waiting for 3 replies…"). Nothing is sent while
+  the Mac is locked; the next update after unlock carries what changed.
+- Each message carries the Mac's `created` time and its `note`, `receipt` and `detail`, so
+  "Stopped" is a centred line and "Sent to 3 agents" a receipt under your message (every
+  name on tap) on the phone too. The Demo
+  app runs `DemoAgentRunner`, never an account.
 
 ## Availability
 
