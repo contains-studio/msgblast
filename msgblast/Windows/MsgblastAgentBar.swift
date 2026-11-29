@@ -8,8 +8,8 @@ enum MsgblastAgentLayout {
     static let seenReplyKey = "MsgblastAgentSeenReply"
 }
 
-/// The msgblast agent collapsed to one line above the agents. It shows what the agent is doing, and its newest
-/// reply until the person opens the conversation.
+/// The msgblast agent collapsed to one 44-point row above the agents: what it is doing, or its newest message
+/// with a dot until it has been read. Clicking the row (or ⌘4) opens the conversation and its composer.
 struct MsgblastAgentBar: View {
     @ObservedObject var model: AppModel
     @ObservedObject var agent: MsgblastAgentController
@@ -18,70 +18,48 @@ struct MsgblastAgentBar: View {
     @ObservedObject var chatGPT: ChatGPTConnection
     @AppStorage(MsgblastAgentLayout.expandedKey) private var expanded = false
     @AppStorage(MsgblastAgentLayout.seenReplyKey) private var seenReply = ""
-    @State private var draft = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
+        Button { withAnimation(.snappy) { expanded = true } } label: {
+            HStack(spacing: 8) {
                 Image(systemName: "sparkles").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+                Text("msgblast agent").fontWeight(.semibold)
                 if agent.isWorking {
                     MsgblastAgentTyping(compact: true)
                     Text(MsgblastAgentThread.status(agent: agent, activity: activity)).foregroundStyle(.secondary).lineLimit(1)
-                    Spacer()
-                    Button("Stop") { Task { await agent.stop() } }
-                } else {
-                    TextField("Message msgblast agent", text: $draft)
-                        .textFieldStyle(.plain)
-                        .onSubmit(send)
-                        .disabled(agent.loadError != nil || agent.conversation.account == nil)
-                        .accessibilityLabel("Message msgblast agent")
-                    MsgblastAgentAccountMenu(model: model, agent: agent, accounts: accounts, chatGPT: chatGPT)
+                } else if let preview {
+                    if unread { Circle().fill(Color.accentColor).frame(width: 7, height: 7).accessibilityLabel("Unread") }
+                    Text(preview).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 }
-                Button { withAnimation(.snappy) { expanded = true } } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                }
-                .buttonStyle(.borderless)
-                .help("Open the msgblast agent (⌘4)")
-                .accessibilityLabel("Expand msgblast agent")
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.down").font(.callout.weight(.semibold)).foregroundStyle(.secondary)
             }
-            if let reply = unseenReply {
-                Button { withAnimation(.snappy) { expanded = true } } label: {
-                    HStack(spacing: 6) {
-                        Text(reply).lineLimit(1).truncationMode(.tail).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                }
-                .buttonStyle(.plain)
-                .padding(.leading, 26).padding(.top, 6)
-                .accessibilityLabel("Show the msgblast agent's reply")
-            }
+            .padding(.horizontal, 18)
+            .frame(height: 44)
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 18).padding(.vertical, 12)
+        .buttonStyle(.plain)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-        .help(agent.loadError ?? "")
+        .help("Open the msgblast agent (⌘4)")
+        .accessibilityLabel("Open msgblast agent")
         .task { await accounts.discover(); await accounts.refreshAccounts(); await chatGPT.load() }
     }
 
-    /// The newest reply, as plain text, until the person opens the conversation.
-    private var unseenReply: String? {
-        guard !agent.isWorking, let last = agent.conversation.messages.last(where: { $0.role == .agent && $0.note != true }),
-              last.id.uuidString != seenReply else { return nil }
-        let text = MsgblastAgentText.render(MsgblastAgentText.comparisonCards(in: last.text).text).string
+    private var latest: MsgblastAgentMessage? { agent.conversation.messages.last { $0.note != true } }
+    private var unread: Bool { latest.map { $0.role == .agent && $0.id.uuidString != seenReply } ?? false }
+
+    /// The newest message as one line of plain text.
+    private var preview: String? {
+        guard let latest else { return nil }
+        let text = MsgblastAgentText.render(MsgblastAgentText.comparisonCards(in: latest.text).text).string
             .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\t", with: " ")
         return text.isEmpty ? nil : text
-    }
-
-    private func send() {
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let sent = agent.conversation.messages.count
-        agent.send(draft)
-        // Keep the draft when the message could not be saved.
-        if agent.conversation.messages.count > sent { draft = "" }
     }
 }
 
 /// The msgblast agent filling the agents area, in place of the grid, comparison columns and shared composer.
+/// As in Messages, the transcript and composer span the area; the bubbles' width cap stops stretching.
 struct MsgblastAgentPanel: View {
     @ObservedObject var model: AppModel
     @ObservedObject var agent: MsgblastAgentController
@@ -97,38 +75,37 @@ struct MsgblastAgentPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "sparkles").foregroundStyle(Color.accentColor).accessibilityHidden(true)
-                Text("msgblast agent").font(.headline)
+                Text("msgblast agent").fontWeight(.semibold)
                 Spacer()
                 MsgblastAgentAccountMenu(model: model, agent: agent, accounts: accounts, chatGPT: chatGPT)
                 Button { withAnimation(.snappy) { expanded = false } } label: {
-                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                    Image(systemName: "chevron.up").font(.callout.weight(.semibold))
                 }
                 .buttonStyle(.borderless)
                 .help("Back to the agents (⌘4)")
                 .accessibilityLabel("Collapse msgblast agent")
             }
-            .padding(.horizontal, 18).padding(.vertical, 10)
+            .padding(.horizontal, 18)
+            .frame(height: 44)
             .background(.bar)
             Divider()
-            if agent.conversation.messages.isEmpty && !agent.isWorking {
-                VStack(spacing: 6) {
-                    Image(systemName: "sparkles").font(.system(size: 28)).foregroundStyle(Color.accentColor)
-                    Text("Ask your agents anything").font(.headline)
-                    Text("msgblast agent sends it to your agents and sums up their replies.")
-                        .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            Group {
+                if agent.conversation.messages.isEmpty && !agent.isWorking {
+                    VStack(spacing: 6) {
+                        Image(systemName: "sparkles").font(.system(size: 28)).foregroundStyle(Color.accentColor)
+                        Text("Ask your agents anything").font(.headline)
+                        Text("msgblast agent sends it to your agents and sums up their replies.")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    }
+                    .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    MsgblastAgentThread(model: model, agent: agent, activity: activity) { model.openAgentLink($0) }
                 }
-                .padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                MsgblastAgentThread(model: model, agent: agent, activity: activity) { model.openAgentLink($0) }
-                    .frame(maxWidth: 820).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Divider()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             MsgblastAgentComposer(agent: agent, draft: $draft, focus: $composing, send: send)
-                .frame(maxWidth: 820).frame(maxWidth: .infinity)
-                .background(.bar)
         }
         .background(Color(nsColor: .textBackgroundColor))
-        // The panel stays loaded while collapsed, so the keyboard follows it in and out.
         .onChange(of: expanded, initial: true) { _, open in
             markSeen()
             composing = open
@@ -184,8 +161,9 @@ extension AppModel {
     }
 }
 
-/// The conversation as Messages shows it: the person's bubbles on the right in the accent colour, the agent's
-/// on the left in grey, grouped by side, with centred times between groups and centred notes for steps.
+/// The conversation as Messages shows it. The person's bubbles are blue on the right, the agent's grey on the
+/// left; a comparison the agent links is its own link-preview bubble. Bubbles from one side sit 2 points apart
+/// and only the last of a group has a tail. Times, receipts and notes are small secondary text.
 struct MsgblastAgentThread: View {
     @ObservedObject var model: AppModel
     @ObservedObject var agent: MsgblastAgentController
@@ -193,89 +171,124 @@ struct MsgblastAgentThread: View {
     let open: (URL) -> Void
     private static let bottom = "msgblast-agent-bottom"
     @State private var width: CGFloat = 600
-    /// Messages keeps bubbles to about 70% of the conversation, and never very wide.
-    private var bubbleWidth: CGFloat { min(560, max(240, (width - 32) * 0.7)) }
+    /// Messages keeps bubbles to about 60% of the transcript, and never wider than 380 points.
+    private var bubbleWidth: CGFloat { min(380, max(200, width * 0.6)) }
 
     var body: some View {
-        let messages = Array(agent.conversation.messages.suffix(60))
+        let items = Self.items(Array(agent.conversation.messages.suffix(60)))
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
-                        let previous = index > 0 ? messages[index - 1] : nil
-                        if let time = Self.time(before: message, previous: previous) {
-                            Text(time).font(.caption2).foregroundStyle(.secondary).padding(.top, 12).padding(.bottom, 4)
-                        }
-                        row(message)
-                            .padding(.top, previous.map { $0.role == message.role && $0.note != true && message.note != true } == true ? 2 : 8)
+                    ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                        let previous = index > 0 ? items[index - 1] : nil, next = index + 1 < items.count ? items[index + 1] : nil
+                        view(for: item, tail: next?.side != item.side || next?.side == nil)
+                            .padding(.top, previous == nil ? 4 : previous?.side != nil && previous?.side == item.side ? 2 : 12)
                     }
                     if agent.isWorking {
-                        HStack {
+                        HStack(spacing: 8) {
                             MsgblastAgentTyping(compact: false)
-                            Text(Self.status(agent: agent, activity: activity)).font(.caption).foregroundStyle(.secondary)
+                            Text(Self.status(agent: agent, activity: activity)).font(.system(size: 11)).foregroundStyle(.secondary)
                             Spacer()
-                        }.padding(.top, 8)
+                        }.padding(.top, 12)
                     }
                     if case .failed(let message) = agent.status {
-                        Text(message).font(.caption).foregroundStyle(.red).multilineTextAlignment(.center).padding(.top, 8)
+                        Text(message).font(.system(size: 11)).foregroundStyle(.red).multilineTextAlignment(.center).padding(.top, 12)
                     }
                     Color.clear.frame(height: 1).id(Self.bottom)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 10)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { width = $0 }
             }
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .onAppear { proxy.scrollTo(Self.bottom, anchor: .bottom) }
             .onChange(of: agent.conversation.messages) { _, _ in withAnimation { proxy.scrollTo(Self.bottom, anchor: .bottom) } }
             .onChange(of: agent.isWorking) { _, _ in withAnimation { proxy.scrollTo(Self.bottom, anchor: .bottom) } }
         }
     }
 
-    @ViewBuilder
-    private func row(_ message: MsgblastAgentMessage) -> some View {
-        if message.note == true {
-            Text(message.text).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
-        } else if message.role == .person {
-            HStack {
-                Spacer(minLength: 0)
-                AgentMessageText(text: message.text, person: true, open: open)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                    .frame(maxWidth: bubbleWidth, alignment: .trailing)
-            }
-        } else {
-            let parts = MsgblastAgentText.comparisonCards(in: message.text)
-            HStack {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !parts.text.isEmpty { AgentMessageText(text: parts.text, person: false, open: open) }
-                    ForEach(parts.comparisons, id: \.self) { id in
-                        if let comparison = model.comparison(id) {
-                            ComparisonCard(model: model, comparison: comparison) {
-                                open(URL(string: "msgblast://comparison/\(id.uuidString)")!)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .background(Self.agentBubble, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
-                .frame(maxWidth: bubbleWidth, alignment: .leading)
-                Spacer(minLength: 0)
+    /// One thing drawn in the transcript. Bubbles have a side; times and notes do not.
+    struct Item: Identifiable {
+        enum Kind { case time(Date), person(String, receipt: MsgblastAgentMessage?), agent(String), comparison(UUID), note(String, detail: String?) }
+        let id: String
+        let kind: Kind
+        var side: Bool? {
+            switch kind {
+            case .person: true
+            case .agent, .comparison: false
+            case .time, .note: nil
             }
         }
     }
 
-    /// Messages' grey bubble, lighter in light mode and darker in dark mode.
+    /// Splits each reply into a short text bubble and a preview bubble per comparison, and attaches each
+    /// receipt to the person's message before it.
+    static func items(_ messages: [MsgblastAgentMessage]) -> [Item] {
+        var items: [Item] = []
+        for (index, message) in messages.enumerated() {
+            if let date = message.created, index == 0 || messages[index - 1].created.map({ date.timeIntervalSince($0) >= 15 * 60 }) ?? true {
+                items.append(Item(id: "time-\(message.id)", kind: .time(date)))
+            }
+            if message.receipt == true, index > 0, messages[index - 1].role == .person { continue }
+            if message.note == true {
+                items.append(Item(id: message.id.uuidString, kind: .note(message.text, detail: message.detail)))
+            } else if message.role == .person {
+                let receipt = index + 1 < messages.count && messages[index + 1].receipt == true ? messages[index + 1] : nil
+                items.append(Item(id: message.id.uuidString, kind: .person(message.text, receipt: receipt)))
+            } else {
+                let parts = MsgblastAgentText.comparisonCards(in: message.text)
+                if !parts.text.isEmpty { items.append(Item(id: message.id.uuidString, kind: .agent(parts.text))) }
+                for comparison in parts.comparisons {
+                    items.append(Item(id: "\(message.id)-\(comparison)", kind: .comparison(comparison)))
+                }
+            }
+        }
+        return items
+    }
+
+    @ViewBuilder
+    private func view(for item: Item, tail: Bool) -> some View {
+        switch item.kind {
+        case .time(let date):
+            Self.timeText(date).font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        case .note(let text, let detail):
+            Text(text).font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity).help(detail ?? "")
+        case .person(let text, let receipt):
+            VStack(alignment: .trailing, spacing: 3) {
+                AgentMessageText(text: text, person: true, open: open)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(AgentBubble(trailing: true, tail: tail, color: .accentColor))
+                    .frame(maxWidth: bubbleWidth, alignment: .trailing)
+                if let receipt {
+                    Text(receipt.text).font(.system(size: 11)).foregroundStyle(.secondary).help(receipt.detail ?? receipt.text)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        case .agent(let text):
+            AgentMessageText(text: text, person: false, open: open)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(AgentBubble(trailing: false, tail: tail, color: Self.agentBubble))
+                .frame(maxWidth: bubbleWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .comparison(let id):
+            if let comparison = model.comparison(id) {
+                ComparisonPreview(model: model, comparison: comparison) { open(URL(string: "msgblast://comparison/\(id.uuidString)")!) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    /// Messages' grey: #E9E9EB in light mode, #3A3A3C in dark mode.
     static let agentBubble = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 0.17, alpha: 1) : NSColor(white: 0.91, alpha: 1)
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0x3A / 255, green: 0x3A / 255, blue: 0x3C / 255, alpha: 1)
+            : NSColor(srgbRed: 0xE9 / 255, green: 0xE9 / 255, blue: 0xEB / 255, alpha: 1)
     })
 
-    /// A time above a message that starts the conversation or comes 15 minutes after the one before.
-    static func time(before message: MsgblastAgentMessage, previous: MsgblastAgentMessage?) -> String? {
-        guard let date = message.created else { return nil }
-        if let earlier = previous?.created, date.timeIntervalSince(earlier) < 15 * 60 { return nil }
+    /// "Today 7:08 AM", with the day in semibold as Messages shows it.
+    static func timeText(_ date: Date) -> Text {
         let time = date.formatted(date: .omitted, time: .shortened)
-        if Calendar.current.isDateInToday(date) { return "Today \(time)" }
-        if Calendar.current.isDateInYesterday(date) { return "Yesterday \(time)" }
-        return date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute())
+        let day = Calendar.current.isDateInToday(date) ? "Today" : Calendar.current.isDateInYesterday(date) ? "Yesterday"
+            : date.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated))
+        return Text(day).fontWeight(.semibold) + Text(" \(time)")
     }
 
     /// What the agent is doing, for the typing line.
@@ -294,8 +307,38 @@ struct MsgblastAgentThread: View {
     }
 }
 
-/// A comparison the agent linked: its title, its agents' icons, and how many replies it has. Tapping opens it.
-private struct ComparisonCard: View {
+/// A Messages bubble: a 17-point rounded rectangle, with a tail at the bottom corner on the last of a group.
+struct AgentBubble: View {
+    let trailing: Bool
+    let tail: Bool
+    let color: Color
+
+    var body: some View {
+        ZStack(alignment: trailing ? .bottomTrailing : .bottomLeading) {
+            RoundedRectangle(cornerRadius: 17, style: .continuous).fill(color)
+            if tail { BubbleTail(trailing: trailing).fill(color).frame(width: 18, height: 16).offset(x: trailing ? 5 : -5) }
+        }
+    }
+}
+
+/// The curl at the bottom corner of the last bubble in a group.
+private struct BubbleTail: Shape {
+    let trailing: Bool
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        // Drawn for the trailing side, then mirrored for the leading side.
+        path.move(to: CGPoint(x: 0, y: 0))
+        path.addLine(to: CGPoint(x: 0, y: rect.height))
+        path.addQuadCurve(to: CGPoint(x: rect.width, y: rect.height), control: CGPoint(x: rect.width * 0.55, y: rect.height))
+        path.addQuadCurve(to: CGPoint(x: rect.width * 0.55, y: 0), control: CGPoint(x: rect.width * 0.6, y: rect.height * 0.75))
+        path.closeSubpath()
+        return trailing ? path : path.applying(CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -rect.width, y: 0))
+    }
+}
+
+/// A comparison as Messages shows a link: the agents' icons on a tinted area, then its title and replies.
+/// Clicking it opens the comparison.
+private struct ComparisonPreview: View {
     @ObservedObject var model: AppModel
     let comparison: Comparison
     let open: () -> Void
@@ -304,34 +347,39 @@ private struct ComparisonCard: View {
     var body: some View {
         let sessions = comparison.resolvedWebAgentIDs.compactMap { id in model.webAgents.sessions.first { $0.id == id } }
         let replies = model.controlTranscript(comparison).filter { !$0.outgoing }.count
+        let names = sessions.map(\.name).formatted(.list(type: .and))
+        let summary = (replies == 1 ? "1 reply" : "\(replies) replies") + (names.isEmpty ? "" : " · \(names)")
         Button {
             model.agentZoomPoint = center
             open()
         } label: {
-            HStack(spacing: 10) {
-                HStack(spacing: -6) {
-                    ForEach(sessions.prefix(4), id: \.id) { session in
-                        AgentAvatar(agent: AgentArtwork.agent(for: session), name: session.name, size: 22)
-                            .overlay(Circle().stroke(Color(nsColor: .textBackgroundColor), lineWidth: 1.5))
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: -8) {
+                    ForEach(sessions.prefix(5), id: \.id) { session in
+                        AgentAvatar(agent: AgentArtwork.agent(for: session), name: session.name, size: 34)
+                            .overlay(Circle().stroke(Color(nsColor: .textBackgroundColor), lineWidth: 2))
                     }
                 }
+                .frame(maxWidth: .infinity).frame(height: 72)
+                .background(Color.accentColor.opacity(0.12))
                 VStack(alignment: .leading, spacing: 2) {
                     // The full prompt, not the 65-character title, so two lines end in an ellipsis rather than mid-word.
                     Text(comparison.customTitle ?? (comparison.prompt.isEmpty ? comparison.title : comparison.prompt))
-                        .font(.callout.weight(.semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
-                    Text(replies == 1 ? "1 reply" : "\(replies) replies").font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: 13, weight: .semibold)).lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
+                        .foregroundStyle(.primary)
+                    Text(summary).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(MsgblastAgentThread.agentBubble)
             }
-            .padding(10)
-            .frame(minWidth: 220, maxWidth: 360, alignment: .leading)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .contentShape(Rectangle())
+            .frame(width: 280)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(.plain)
         .onGeometryChange(for: CGPoint.self) { let frame = $0.frame(in: .global); return CGPoint(x: frame.midX, y: frame.midY) } action: { center = $0 }
-        .accessibilityLabel("Open comparison \(comparison.title), \(replies) replies")
+        .accessibilityLabel("Open comparison \(comparison.title), \(summary)")
     }
 }
 
@@ -347,13 +395,14 @@ struct MsgblastAgentTyping: View {
                 }
             }
             .padding(.horizontal, compact ? 0 : 12).padding(.vertical, compact ? 0 : 10)
-            .background(compact ? Color.clear : MsgblastAgentThread.agentBubble, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .background(compact ? Color.clear : MsgblastAgentThread.agentBubble, in: Capsule())
         }
         .accessibilityLabel("msgblast agent is typing")
     }
 }
 
-/// Messages' composer: a rounded field and a round send arrow that becomes Stop while the agent works.
+/// Messages' composer: one capsule with the send arrow inside its trailing edge, which becomes Stop while the
+/// agent works.
 struct MsgblastAgentComposer: View {
     @ObservedObject var agent: MsgblastAgentController
     @Binding var draft: String
@@ -362,28 +411,29 @@ struct MsgblastAgentComposer: View {
 
     var body: some View {
         let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        HStack(spacing: 8) {
-            TextField("Message msgblast agent", text: $draft)
+        HStack(spacing: 6) {
+            TextField("msgblast agent", text: $draft)
                 .textFieldStyle(.plain)
                 .focused(focus)
                 .onSubmit { if !agent.isWorking { send() } }
-                .padding(.horizontal, 12).padding(.vertical, 7)
-                .overlay(RoundedRectangle(cornerRadius: 17, style: .continuous).stroke(Color.secondary.opacity(0.35)))
                 .disabled(agent.loadError != nil || agent.conversation.account == nil)
                 .accessibilityLabel("Message msgblast agent")
             Button {
                 if agent.isWorking { Task { await agent.stop() } } else { send() }
             } label: {
                 Image(systemName: agent.isWorking ? "stop.circle.fill" : "arrow.up.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(agent.isWorking || !empty ? Color.accentColor : Color.secondary.opacity(0.5))
+                    .font(.system(size: 20))
+                    .foregroundStyle(agent.isWorking || !empty ? Color.accentColor : Color.secondary.opacity(0.35))
             }
             .buttonStyle(.plain)
             .disabled(!agent.isWorking && (empty || agent.conversation.account == nil))
             .accessibilityLabel(agent.isWorking ? "Stop" : "Send")
-            .help(agent.loadError ?? "")
         }
-        .padding(.horizontal, 16).padding(.vertical, 10)
+        .padding(.leading, 12).padding(.trailing, 5)
+        .frame(height: 30)
+        .overlay(Capsule().stroke(Color.secondary.opacity(0.35)))
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .help(agent.loadError ?? "")
     }
 }
 
@@ -476,7 +526,8 @@ private struct AgentMessageText: NSViewRepresentable {
         view.linkTextAttributes = person ? [.foregroundColor: NSColor.white, .underlineStyle: NSUnderlineStyle.single.rawValue,
                                             .cursor: NSCursor.pointingHand]
                                          : [.foregroundColor: NSColor.linkColor, .cursor: NSCursor.pointingHand]
-        let styled = MsgblastAgentText.render(text, color: person ? .white : .labelColor)
+        // The system body size, so the text follows the person's text size.
+        let styled = MsgblastAgentText.render(text, size: NSFont.preferredFont(forTextStyle: .body).pointSize, color: person ? .white : .labelColor)
         guard view.textStorage?.isEqual(to: styled) != true else { return }
         view.textStorage?.setAttributedString(styled)
     }

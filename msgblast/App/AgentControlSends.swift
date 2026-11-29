@@ -67,8 +67,7 @@ extension AppModel {
         default: return
         }
         let names = ids.compactMap { id in webAgents.sessions.first { $0.id.id == id || $0.id.gridID.id == id }?.name }
-        guard !names.isEmpty else { return }
-        msgblastAgent.note("Sent to \(names.formatted(.list(type: .and)))")
+        msgblastAgent.noteSent(to: names)
     }
     func controlSend(_ command: RemoteCommand, client: String) async -> RemoteCommandResult { await agentSends.send(command, client: client) }
     func controlSendStatus(_ id: UUID) -> RemoteCommandResult { agentSends.executor.status(of: id) }

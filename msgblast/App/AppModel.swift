@@ -237,9 +237,12 @@ final class AppModel: ObservableObject {
             throw AppFailure.blocked("Send a blast first, then ask the msgblast agent about it.")
         }
         let agents = comparison.resolvedWebAgentIDs.map { DemoAgentRunner.Agent(id: $0.gridID.id, name: webAgents.name(for: $0)) }
-        let names = agents.map(\.name).formatted(.list(type: .and))
-        return DemoAgentRunner(agents: agents, comparisonID: comparison.id) { [weak self] in
-            Task { @MainActor in self?.msgblastAgent.note("Sent to \(names)") }
+        let names = agents.map(\.name)
+        return DemoAgentRunner(agents: agents, comparisonID: comparison.id) { [weak self] answered in
+            Task { @MainActor in
+                if answered { self?.msgblastAgent.note("Demo, simulated replies.") }
+                else { self?.msgblastAgent.noteSent(to: names) }
+            }
         }
     }
     func save() throws {
