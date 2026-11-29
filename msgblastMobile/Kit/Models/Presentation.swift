@@ -243,15 +243,20 @@ public struct ProjectionPresenter: Sendable {
     /// and "Thu, Oct 22, 2025 at 7:34 PM" for another year. Shown above a turn that starts the
     /// conversation or follows the previous one by more than an hour; else nil.
     public static func timeHeader(_ date: Date, previous: Date?, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> String? {
+        timeHeaderParts(date, previous: previous, now: now, calendar: calendar, locale: locale).map { "\($0.day) \($0.time)" }
+    }
+
+    /// The header in its two parts, so the day can be semibold and the time regular, as in Messages.
+    public static func timeHeaderParts(_ date: Date, previous: Date?, now: Date = Date(), calendar: Calendar = .current, locale: Locale = .current) -> (day: String, time: String)? {
         if let previous, date.timeIntervalSince(previous) <= 3600 { return nil }
         var calendar = calendar
         calendar.locale = locale
         let time = date.formatted(Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).hour().minute())
-        if calendar.isDate(date, inSameDayAs: now) { return "Today \(time)" }
-        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday \(time)" }
+        if calendar.isDate(date, inSameDayAs: now) { return ("Today", time) }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return ("Yesterday", time) }
         var style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone).weekday(.abbreviated).month(.abbreviated).day()
         if calendar.component(.year, from: date) != calendar.component(.year, from: now) { style = style.year() }
-        return "\(date.formatted(style)) at \(time)"
+        return (date.formatted(style), "at \(time)")
     }
 
     /// Chips for one of your turns: the matching attempt for each agent.
