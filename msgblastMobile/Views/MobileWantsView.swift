@@ -205,7 +205,7 @@ private struct WantsLists: View {
             } else if let error { Text(error).foregroundStyle(.secondary) }
             if let lists, !connection.revoked {
                 let writable = lists.filter { !connection.removed.contains($0.id) }
-                let available = writable.filter { productText == nil || $0.kind == .shopping }
+                let available = writable.filter { productText == nil || $0.format == nil || $0.format == WantFormat.shopping.rawValue }
                 if writable.isEmpty && !connection.removed.isEmpty {
                     ContentUnavailableView("Access removed", systemImage: "lock", description: Text("Connect another list to continue."))
                     Button(connection.grant.clientID == nil ? "Replace list key" : "Reconnect", action: replaceKey)
