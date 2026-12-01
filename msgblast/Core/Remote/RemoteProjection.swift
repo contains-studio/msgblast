@@ -190,9 +190,11 @@ public enum RemoteProjectionBuilder {
                 } else {
                     choices = row.isProse ? nil : offered?.labels(for: row.message.id)
                 }
-                turns.append(RemoteTurn(id: row.id, conversationID: cid, agentID: agent.id, role: role(row.message.role), origin: .agentTranscript,
+                var turn = RemoteTurn(id: row.id, conversationID: cid, agentID: agent.id, role: role(row.message.role), origin: .agentTranscript,
                                         text: row.text, created: nil, ordinal: ordinal, attachments: refs(row.files), contentHash: hash(row.text),
-                                        actions: choices, actionsID: choices == nil ? nil : offered?.offerID))
+                                        actions: choices, actionsID: choices == nil ? nil : offered?.offerID)
+                turn.shoppingProduct = row.product.map { RemoteShoppingProduct(name: $0.name, url: $0.url) }
+                turns.append(turn)
             }
             for attempt in input.webAttempts[cid]?[agent] ?? [] {
                 conversationAttempts.append(RemoteAttempt(id: "wa:\(attempt.id.uuidString)", conversationID: cid, agentID: agent.id, text: attempt.text,
