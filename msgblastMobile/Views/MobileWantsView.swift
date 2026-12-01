@@ -218,6 +218,27 @@ private struct WantsLists: View {
                         WantsBrowserLink(destination: URL(string: "https://wantmcp.com/app")!) { Text("Open my lists on Wants") }
                     }
                 }
+                if productText == nil && available.contains(where: { list in
+                    list.items?.contains(where: { $0.openQuestion != nil || $0.status == "waiting_on_owner" }) == true
+                }) {
+                    Section(WantFormat.waiting) {
+                        ForEach(available) { list in
+                            ForEach((list.items ?? []).filter { $0.openQuestion != nil || $0.status == "waiting_on_owner" }) { item in
+                                NavigationLink {
+                                    WantsAccessView(listID: list.id, client: client, connection: connection) {
+                                        WantsItemDetail(client: client, listID: list.id, itemURL: WantJSON.webURL(list.url(for: item)),
+                                                        item: item, format: list.kind)
+                                    }
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(item.openQuestion?.text ?? item.text)
+                                        Text(list.title).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 ForEach(available) { list in
                     NavigationLink {
                         WantsAccessView(listID: list.id, client: client, connection: connection) {
