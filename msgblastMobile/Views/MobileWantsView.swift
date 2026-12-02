@@ -229,6 +229,7 @@ private struct WantsLists: View {
                                         WantsItemDetail(client: client, listID: list.id, itemURL: WantJSON.webURL(list.url(for: item)),
                                                         item: item, format: list.kind)
                                     }
+                                    .onDisappear { Task { await refresh() } }
                                 } label: {
                                     VStack(alignment: .leading) {
                                         Text(item.openQuestion?.text ?? item.text)
