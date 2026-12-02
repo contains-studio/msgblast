@@ -96,6 +96,16 @@ public struct RemoteReaction: Codable, Hashable, Sendable {
     public init(emoji: String, agentID: String?, date: Date? = nil) { self.emoji = emoji; self.agentID = agentID; self.date = date }
 }
 
+public struct RemoteShoppingProduct: Codable, Hashable, Sendable {
+    public let name: String
+    public let url: String
+
+    public init(name: String, url: String) {
+        self.name = name
+        self.url = url
+    }
+}
+
 public struct RemoteTurn: Codable, Hashable, Sendable, Identifiable {
     /// Stable projection id. Website turns use agent + conversation + ordinal, so a
     /// re-rendered or still-streaming reply updates in place rather than duplicating.
@@ -118,6 +128,7 @@ public struct RemoteTurn: Codable, Hashable, Sendable, Identifiable {
     /// newest reply of an open conversation has them, while the Mac could tap one; choose one with
     /// `RemoteAction.chooseAction`. Optional and omitted when empty, so older phones ignore it.
     public var actions: [String]?
+    public var shoppingProduct: RemoteShoppingProduct?
     /// Which offer `actions` belong to; a choice sends it back as `offerID`.
     public var actionsID: String?
     public init(id: String, conversationID: UUID, agentID: String?, role: RemoteTurnRole, origin: RemoteTurnOrigin, text: String, created: Date?, ordinal: Int,

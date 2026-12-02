@@ -13,6 +13,7 @@ struct ConversationView: View {
     @State private var actionError: String?
     @State private var actionReceipt: String?
     /// The suggestion just tapped, so it can't be tapped twice while the Mac clicks it.
+    @State private var savingProduct: RemoteTurn?
     @State private var choosing: String?
     @State private var showingDetails = false
     /// The pinned prompt row: whether the prompt's own bubble is visible, and expanded text.
@@ -117,6 +118,14 @@ struct ConversationView: View {
             .sharedBackgroundVisibility(.hidden)
         }
         .sharedContentPresentation(app, opening: $opening)
+        .sheet(item: $savingProduct) { turn in
+            if let product = turn.shoppingProduct {
+                NavigationStack {
+                    MobileWantsView(productText: [product.name, product.url].filter { !$0.isEmpty }.joined(separator: "\n"))
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { savingProduct = nil } } }
+                }
+            }
+        }
         .sheet(isPresented: $showingDetails) { ThreadDetailsSheet(app: app, conversationID: conversationID, selection: $selection, run: { run($0) }) }
         .sheet(item: $details) { summary in RequestDetailsSheet(summary: summary, name: presenter.name(summary.agentID)) }
     }
@@ -301,6 +310,10 @@ struct ConversationView: View {
                 attachmentStack(turn, mine: mine)
                     .padding(.leading, avatarColumn)
                     .padding(.top, Space.tight)
+            }
+            if !mine, turn.shoppingProduct != nil {
+                Button("Save to Wants", systemImage: "checklist") { savingProduct = turn }
+                    .buttonStyle(.bordered).padding(.leading, avatarColumn)
             }
             if mine {
                 statusRow(turn, isLatest: isLatest)

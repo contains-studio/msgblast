@@ -41,3 +41,5 @@ while the app is active. Pull down to refresh immediately.
 On either platform, **Start a list** creates a private shopping, task or research list without an account. Use **Keep this list** within 24 hours to retain it. Only the person sees the claim link. The same device can continue working after the list is kept.
 
 The REST access feed removes the claim link after the list is kept and stops work on a removed list. A temporary outage preserves the credential and observes the server’s retry interval. A rejected OAuth token gets one refresh before the app asks the person to reconnect.
+
+On iPhone, **Waiting on you** on the Wants home screen opens questions across your writable lists. In a paired Walmart Sparky conversation, tap **Save to Wants** under a product, choose a shopping list and confirm. The saved item contains the product name and its retailer link.

@@ -3,6 +3,7 @@ import AuthenticationServices
 import msgblastMobileKit
 
 struct MobileWantsView: View {
+    var productText: String? = nil
     @Environment(\.webAuthenticationSession) private var authentication
     @State private var connection: MobileWantConnection?
     @State private var operation: Task<Void, Never>?
@@ -22,7 +23,7 @@ struct MobileWantsView: View {
     var body: some View {
         Group {
             if let connection, !replacingKey {
-                WantsLists(client: client(connection), connection: connection) {
+                WantsLists(client: client(connection), connection: connection, productText: productText) {
                     if connection.grant.clientID != nil { disconnect(); return }
                     replacingKey = true
                     editingKey = true
@@ -86,7 +87,7 @@ struct MobileWantsView: View {
                 connection = try MobileWantConnection.install(grant)
             }
         }
-        .navigationTitle("Wants")
+        .navigationTitle(productText == nil ? "Wants" : "Choose a shopping list")
         .onAppear {
             guard connection == nil else { return }
             do { connection = try WantsKeychain.read().map(MobileWantConnection.init) } catch { self.error = error.localizedDescription }
@@ -180,6 +181,7 @@ private struct WantsLists: View {
     let client: WantMCPClient
     @ObservedObject var connection: MobileWantConnection
     @Environment(\.scenePhase) private var phase
+    let productText: String?
     let replaceKey: () -> Void
     @State private var keyRejected = false
     @State private var lists: [WantList]?
@@ -202,21 +204,49 @@ private struct WantsLists: View {
                 }
             } else if let error { Text(error).foregroundStyle(.secondary) }
             if let lists, !connection.revoked {
-                let available = lists.filter { !connection.removed.contains($0.id) }
-                if available.isEmpty && !connection.removed.isEmpty {
+                let writable = lists.filter { !connection.removed.contains($0.id) }
+                let available = writable.filter { productText == nil || $0.format == nil || $0.format == WantFormat.shopping.rawValue }
+                if writable.isEmpty && !connection.removed.isEmpty {
                     ContentUnavailableView("Access removed", systemImage: "lock", description: Text("Connect another list to continue."))
                     Button(connection.grant.clientID == nil ? "Replace list key" : "Reconnect", action: replaceKey)
                 } else if available.isEmpty {
                     ContentUnavailableView {
-                        Label("No writable lists", systemImage: "checklist")
+                        Label(productText == nil ? "No writable lists" : "No writable shopping lists", systemImage: "checklist")
                     } description: {
                         Text("Create a list on Wants or connect a key with access to an existing one.")
                     } actions: {
                         WantsBrowserLink(destination: URL(string: "https://wantmcp.com/app")!) { Text("Open my lists on Wants") }
                     }
                 }
+                if productText == nil && available.contains(where: { list in
+                    list.items?.contains(where: { $0.openQuestion != nil || $0.status == "waiting_on_owner" }) == true
+                }) {
+                    Section(WantFormat.waiting) {
+                        ForEach(available) { list in
+                            ForEach((list.items ?? []).filter { $0.openQuestion != nil || $0.status == "waiting_on_owner" }) { item in
+                                NavigationLink {
+                                    WantsAccessView(listID: list.id, client: client, connection: connection) {
+                                        WantsItemDetail(client: client, listID: list.id, itemURL: WantJSON.webURL(list.url(for: item)),
+                                                        item: item, format: list.kind)
+                                    }
+                                    .onDisappear { Task { await refresh() } }
+                                } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(item.openQuestion?.text ?? item.text)
+                                        Text(list.title).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 ForEach(available) { list in
-                    NavigationLink { WantsAccessView(listID: list.id, client: client, connection: connection) { WantsListDetail(connection: connection, client: client, list: list) } } label: {
+                    NavigationLink {
+                        WantsAccessView(listID: list.id, client: client, connection: connection) {
+                            if let productText { SaveWantProduct(client: client, list: list, text: productText) }
+                            else { WantsListDetail(connection: connection, client: client, list: list) }
+                        }
+                    } label: {
                         Label(list.title, systemImage: list.isPrivate ? "lock" : "list.bullet")
                     }
                 }
@@ -244,6 +274,35 @@ private struct WantsLists: View {
             error = nil
             keyRejected = true
         } catch { if request == refreshID && !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+}
+
+private struct SaveWantProduct: View {
+    let client: WantMCPClient
+    let list: WantList
+    let text: String
+    @State private var saving = false
+    @State private var saved: WantItem?
+    @State private var error: String?
+
+    var body: some View {
+        if let saved {
+            WantsItemDetail(client: client, listID: list.id, itemURL: WantJSON.webURL(list.url(for: saved)), item: saved, format: list.kind)
+        } else {
+            Form {
+                Section(list.title) { Text(text) }
+                Button("Save to this list") {
+                    guard !saving else { return }
+                    saving = true
+                    Task {
+                        defer { saving = false }
+                        do { saved = try await client.addItem(listID: list.id, text: text) }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(saving)
+                if let error { Text(error) }
+            }.navigationTitle("Save to Wants")
+        }
     }
 }
 

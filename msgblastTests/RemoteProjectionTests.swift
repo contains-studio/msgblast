@@ -164,6 +164,8 @@ final class RemoteProjectionTests: XCTestCase {
             for (position, product) in products.enumerated() {
                 let turn = try XCTUnwrap(state.turns.first { $0.text == product.text })
                 let expected = position < 2 && (position == 1 || index == 0) ? [files[position]] : []
+                XCTAssertEqual(turn.shoppingProduct?.name, product.name)
+                XCTAssertEqual(turn.shoppingProduct?.url, product.url)
                 XCTAssertEqual(turn.attachments.map(\.id), expected.map(\.id))
                 XCTAssertEqual(RemoteProjectionBuilder.attachmentFiles(from: input)[turn.id] ?? [], expected)
                 XCTAssertEqual(turn.actions, position < 2 ? [try XCTUnwrap(product.action)] : nil)
