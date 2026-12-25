@@ -75,6 +75,31 @@ class ValidateWorkflowTests(unittest.TestCase):
         self.assertNotIn("secrets.", evidence)
         self.assertNotIn("tags:", evidence)
 
+    def test_changed_path_gate_is_fail_open(self):
+        text = WORKFLOW.read_text()
+        changes = text.split("\n  changes:\n", 1)[1].split("\n  linux:\n", 1)[0]
+        linux = text.split("\n  linux:\n", 1)[1].split("\n  native:\n", 1)[0]
+        native = text.split("\n  native:\n", 1)[1].split("\n  mobile:\n", 1)[0]
+        mobile = text.split("\n  mobile:\n", 1)[1].split("\n  preview:\n", 1)[0]
+        self.assertIn("runs-on: ubuntu-24.04", changes)
+        self.assertIn("contents: read", changes)
+        self.assertIn("pull-requests: read", changes)
+        self.assertIn(CHECKOUT, changes)
+        self.assertIn("persist-credentials: false", changes)
+        self.assertIn("sparse-checkout: scripts/ci_changed_paths.py", changes)
+        self.assertIn('gh api --paginate "repos/$REPO/pulls/$NUMBER/files" --jq', changes)
+        self.assertIn(".previous_filename // empty", changes)
+        self.assertIn("GH_TOKEN: ${{ github.token }}", changes)
+        self.assertIn("all_true", changes)
+        self.assertIn("code: ${{ steps.classify.outputs.code }}", changes)
+        self.assertIn("mobile: ${{ steps.classify.outputs.mobile }}", changes)
+        self.assertNotIn("needs:", linux)
+        self.assertNotIn("if:", linux)
+        self.assertIn("needs: changes", native)
+        self.assertIn("if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}", native)
+        self.assertIn("needs: changes", mobile)
+        self.assertIn("if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mobile == 'true') }}", mobile)
+
     def test_studio_runner_is_opt_in_and_never_runs_fork_code(self):
         text = WORKFLOW.read_text()
         studio = ("${{ fromJSON(((github.event_name == 'workflow_dispatch' && inputs.runner == 'studio') || "

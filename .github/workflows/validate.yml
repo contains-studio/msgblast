@@ -21,6 +21,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      mobile: ${{ steps.classify.outputs.mobile }}
+    steps:
+      - name: Check out path classifier
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci_changed_paths.py
+          sparse-checkout-cone-mode: false
+
+      - name: Classify changed paths
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          all_true() {
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "mobile=true" >> "$GITHUB_OUTPUT"
+          }
+          if [ "${{ github.event_name }}" != pull_request ]; then
+            all_true
+            exit 0
+          fi
+          paths=$(mktemp)
+          if ! gh api --paginate "repos/$REPO/pulls/$NUMBER/files" --jq '.[] | .filename, (.previous_filename // empty)' > "$paths"; then
+            all_true
+            exit 0
+          fi
+          if [ ! -s "$paths" ]; then
+            all_true
+            exit 0
+          fi
+          if ! result=$(python3 scripts/ci_changed_paths.py < "$paths"); then
+            all_true
+            exit 0
+          fi
+          case "$result" in
+            $'code=true\nmobile=true'|$'code=true\nmobile=false'|$'code=false\nmobile=false')
+              printf '%s\n' "$result" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              all_true
+              ;;
+          esac
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -49,6 +102,8 @@ jobs:
         run: node --test telemetry/worker.test.mjs
 
   native:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     # A Mac Studio runner is used only when the owner turns it on with the
     # MSGBLAST_STUDIO_RUNNER repository variable, and only for pushes to main,
     # manual runs, and pull requests from branches in this repository. Pull
@@ -139,6 +194,8 @@ jobs:
         run: bash scripts/test_web_comparisons.sh "$MSGBLAST_DERIVED_DATA"
 
   mobile:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.mobile == 'true') }}
     runs-on: xcode-27
     timeout-minutes: 45
     env:
