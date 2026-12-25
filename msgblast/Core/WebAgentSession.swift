@@ -974,7 +974,9 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                 didInspect = false
             } else {
                 page.fingerprint = nil
-                if (provider == .chatgpt || provider == .dots || provider.isShoppingWebsite) && !isSending && provider.isChatURL(url) {
+                let layoutApplies = (provider == .chatgpt || provider == .dots || provider.isShoppingWebsite) && provider.isChatURL(url)
+                let layoutDeferred = layoutApplies && isSending
+                if layoutApplies && !isSending {
                     _ = try await page.view.callAsyncJavaScript(script.configureInitialLayout, arguments: ["pageZoom": page.view.pageZoom], in: nil, contentWorld: .defaultClient)
                     guard generation == page.generation, !shuttingDown, !flushingDrafts else { return }
                 }
@@ -992,7 +994,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                       (provider.canonicalConversationURL(inspectedURL) != nil &&
                        provider.canonicalConversationURL(inspectedURL) == provider.canonicalConversationURL(displayedURL)) else { return }
                 fresh = inspected
-                fingerprintToStore = inspectedFingerprint
+                fingerprintToStore = layoutDeferred ? nil : inspectedFingerprint
                 didInspect = true
             }
             page.snapshot = fresh
