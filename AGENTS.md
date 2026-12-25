@@ -57,6 +57,7 @@ publishing is a separate, explicitly requested maintainer operation.
   link viewable HTTPS images and playable video within the repository's access
   boundary. Label fixtures and timing edits, refresh stale evidence, and preserve
   human review responsibility. Follow [the evidence rules](docs/agent-runbooks.md#pull-request-evidence).
+- Open PRs as drafts while iterating; mark them ready only when the head is final, because Validate runs macOS checks only for ready PRs.
 
 ## Owner rules
 

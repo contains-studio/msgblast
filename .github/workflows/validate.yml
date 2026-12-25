@@ -2,6 +2,7 @@ name: Validate msgblast
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -43,13 +44,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           all_true() {
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "mobile=true" >> "$GITHUB_OUTPUT"
           }
-          if [ "${{ github.event_name }}" != pull_request ]; then
+          if [ "$EVENT_NAME" != pull_request ]; then
             all_true
+            exit 0
+          fi
+          # Ask for the current state. The event payload can be stale: a draft event can be
+          # delivered after the pull request was marked ready, and a re-run reuses its payload.
+          draft=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .draft) || draft=unknown
+          if [ "$draft" = true ]; then
+            echo "macOS jobs are skipped for drafts; mark the pull request ready for review or run the workflow manually."
+            echo "code=false" >> "$GITHUB_OUTPUT"
+            echo "mobile=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           paths=$(mktemp)

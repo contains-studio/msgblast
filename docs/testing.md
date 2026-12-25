@@ -183,6 +183,8 @@ available iPhone of the newest iOS simulator runtime, chosen at run time from
 the `.xcresult` bundles, logs and failing-test details as
 `msgblast-mobile-tests-<sha>`.
 
+Draft pull requests still run Linux checks, but Validate skips both macOS jobs until the pull request is marked ready for review.
+
 #### Design review fixtures
 
 Debug builds of the phone app open on simulated screens without pairing or any
