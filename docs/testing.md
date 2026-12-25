@@ -174,7 +174,7 @@ lock; the Mac's name is replaced with "Demo Mac"). There are no phone UI tests y
 [Remote control](remote-control.md#ux-iteration-against-the-demo-mac) lists the
 manual simulator check.
 
-CI runs these on every PR in the `mobile` job of `.github/workflows/validate.yml`
+CI runs these in the `mobile` job of `.github/workflows/validate.yml` for pull requests that can affect the phone app, kit, or their tests (and for every main or manual run)
 on the `xcode-27` runner: the kit tests hosted on macOS (the command above), an
 unsigned Debug build of `msgblastMobile` for `generic/platform=iOS Simulator`
 (`CODE_SIGNING_ALLOWED=NO`), and the `msgblastMobile` scheme's tests on the first
