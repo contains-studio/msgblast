@@ -48,24 +48,29 @@ For contributing, fork first and clone your fork using [Contributing](../CONTRIB
 A source ZIP has no Git history; use a clone for the preview path's revision
 metadata. The compile-only command below can also work from a source ZIP.
 
-## Recommended: separate Dev and Demo apps
+## Package a stamped Dev or Demo app
 
-Run from the repository root:
+Use a stamped preview to capture evidence or hand someone a runnable build. For
+day-to-day iteration, use the incremental compile or targeted test commands below.
+Run this Demo build from the repository root for interface evidence with sample data:
 
 ```sh
 python3 scripts/build_preview_apps.py \
+  --variant demo \
   --sha "$(git rev-parse HEAD)" \
   --run-url "Local build (no Actions run)" \
   --output build/contributor-preview
 ```
 
 The script copies the working tree to a temporary workspace, selects preview
-artwork there, builds both apps, ad-hoc signs them, verifies signatures and
+artwork there, builds the selected app, ad-hoc signs it, verifies signatures and
 compiled icons, and creates ZIPs plus `preview-manifest.json`. It does not publish,
 use Apple credentials, read release secrets, or change the committed green icon.
 The first run needs network access for pinned Sparkle, cloudflared, and CuaDriver assets.
-It builds both variants by default; `--variant development` or `--variant demo`
-builds just one.
+Use `--variant development` for live accounts. The script builds both variants when
+no variant is supplied, but do that only when another guide requires both; for
+example, [Contributing](../CONTRIBUTING.md#screenshots-and-video) requires both app
+names and checksums for a `cursor/*` preview PR.
 
 Local previews are stamped by default with the local time as `YYYYMMDD-HHMM`.
 A build at 10:18 on 29 October 2026 writes `msgblast Dev 20261029-1018.app` and
