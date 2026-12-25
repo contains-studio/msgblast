@@ -14,6 +14,11 @@ enum MusePageScript {
         return {id:e.getAttribute('data-message-id'),role:e.getAttribute('data-message-role'),text:normalized(copy.textContent || '').replace(/^You:\s*/, '')};
     });
     const observation = globalThis.__msgblastMuseObservation ??= {interrupted:false};
+    if (!observation.fingerprintObserver) {
+        observation.revision=0;
+        observation.fingerprintObserver=new MutationObserver(()=>observation.revision++);
+        observation.fingerprintObserver.observe(document,{subtree:true,childList:true,characterData:true,attributes:true});
+    }
     if (!observation.listening) {
         observation.listening=true;
         for (const event of ['pointerdown','keydown','input','popstate'])
@@ -35,9 +40,13 @@ enum MusePageScript {
         return {url:location.href,ready:reason === '',signedIn,reason:reason || 'Muse side chat ready',draft:input?.value || '',draftAvailable:!!input};
     };
     const inspect = () => ({...status(),messages:pathAllowed() ? messages() : [],submissionInterrupted:observation.interrupted});
+    // DOM mutations cover every inspected message and status node. Values and viewport
+    // state do not always mutate attributes, so retain them explicitly.
+    const fingerprint = () => JSON.stringify([observation.revision,status(),observation.interrupted,innerWidth,innerHeight,scrollX,scrollY]);
     """#
 
     static let inspect = helpers + "\nreturn inspect();"
+    static let fingerprint = helpers + "\nreturn fingerprint();"
     // Read only the displayed side-chat avatar, including a still of animated media.
     // Drawing already-loaded media avoids extracting cookies, tokens, or private API state.
     static let avatar = helpers + #"""

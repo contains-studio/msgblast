@@ -2068,6 +2068,90 @@ final class MultiWebAgentTests: XCTestCase {
         }
     }
 
+    func testPollFingerprintSkipsUnchangedInspectButRefreshesEveryInspectedFact() async throws {
+        let session = WebAgentSession(provider: .chatgpt, storageURL: temporaryDirectory().appendingPathComponent("state.json"), fixture: true)
+        defer { session.beginShutdown() }
+        session.connect(automaticallyRefresh: false)
+        try await waitFor { session.snapshot.ready }
+        await session.refresh()
+        let inspections = session.fullInspectionCount
+
+        await session.refreshPages()
+        XCTAssertEqual(session.fullInspectionCount, inspections, "An unchanged poll must not run inspect's clone path")
+
+        await session.refresh()
+        XCTAssertEqual(session.fullInspectionCount, inspections + 1, "Direct callers must always inspect")
+
+        var previous = session.fullInspectionCount
+        _ = try await session.webView.callAsyncJavaScript("const message=document.createElement('article');message.dataset.messageAuthorRole='assistant';message.dataset.messageId='fingerprint-streamed-reply';message.textContent='Changed streamed reply';document.getElementById('transcript').append(message);return true", arguments: [:], in: nil, contentWorld: .defaultClient)
+        await session.refreshPages()
+        XCTAssertEqual(session.snapshot.messages.last?.text, "Changed streamed reply")
+        XCTAssertEqual(session.fullInspectionCount, previous + 1)
+
+        previous = session.fullInspectionCount
+        _ = try await session.webView.callAsyncJavaScript("document.querySelector('textarea').value='Changed draft';return true", arguments: [:], in: nil, contentWorld: .defaultClient)
+        await session.refreshPages()
+        XCTAssertEqual(session.snapshot.draft, "Changed draft")
+        XCTAssertEqual(session.fullInspectionCount, previous + 1)
+
+        previous = session.fullInspectionCount
+        _ = try await session.webView.callAsyncJavaScript("document.querySelector('textarea').disabled=true;return true", arguments: [:], in: nil, contentWorld: .defaultClient)
+        await session.refreshPages()
+        XCTAssertFalse(session.snapshot.ready, "A status fact read by inspect must invalidate the fingerprint")
+        XCTAssertEqual(session.fullInspectionCount, previous + 1)
+    }
+
+    func testPollFingerprintForcesAFullInspectAtItsSafetyNetInterval() async throws {
+        let session = WebAgentSession(provider: .chatgpt, storageURL: temporaryDirectory().appendingPathComponent("state.json"), fixture: true, museApp: .shared, pollFullInspectionInterval: 0)
+        defer { session.beginShutdown() }
+        session.connect(automaticallyRefresh: false)
+        try await waitFor { session.snapshot.ready }
+        await session.refresh()
+        let inspections = session.fullInspectionCount
+
+        await session.refreshPages()
+        XCTAssertEqual(session.fullInspectionCount, inspections + 1, "The safety net must inspect even when the fingerprint matches")
+    }
+
+    func testUnchangedFingerprintPollRecordsTheCurrentSavedDraft() async throws {
+        let session = WebAgentSession(provider: .chatgpt, storageURL: temporaryDirectory().appendingPathComponent("state.json"), fixture: true)
+        defer { session.beginShutdown() }
+        session.connect(automaticallyRefresh: false)
+        try await waitFor { session.snapshot.ready }
+        await session.refresh()
+        XCTAssertTrue(session.snapshot.draft.isEmpty)
+        let inspections = session.fullInspectionCount
+        session.updateState { $0.webDrafts["new"] = "Stale saved draft" }
+
+        await session.refreshPages()
+
+        XCTAssertEqual(session.state.webDrafts["new"], "")
+        XCTAssertEqual(session.fullInspectionCount, inspections, "An unchanged poll must still run Swift-side draft reconciliation")
+    }
+
+    func testPollFingerprintDoesNotAbsorbAMutationAfterInspection() async throws {
+        let session = WebAgentSession(provider: .chatgpt, storageURL: temporaryDirectory().appendingPathComponent("state.json"), fixture: true)
+        defer { session.beginShutdown() }
+        session.connect(automaticallyRefresh: false)
+        try await waitFor { session.snapshot.ready }
+        await session.refresh()
+        let original = session.snapshot.messages.last?.text
+        session.afterFullInspection = { [weak session] in
+            guard let session else { return }
+            session.afterFullInspection = nil
+            _ = try? await session.webView.callAsyncJavaScript("const message=document.createElement('article');message.dataset.messageAuthorRole='assistant';message.dataset.messageId='fingerprint-after-inspection';message.textContent='Reply after inspection';document.getElementById('transcript').append(message);return true", arguments: [:], in: nil, contentWorld: .defaultClient)
+        }
+        let inspections = session.fullInspectionCount
+
+        await session.refresh()
+        XCTAssertEqual(session.snapshot.messages.last?.text, original, "The test mutation must occur after inspect")
+        XCTAssertEqual(session.fullInspectionCount, inspections + 1)
+
+        await session.refreshPages()
+        XCTAssertEqual(session.snapshot.messages.last?.text, "Reply after inspection")
+        XCTAssertEqual(session.fullInspectionCount, inspections + 2, "The next poll must inspect the mutation that arrived after the prior inspect")
+    }
+
     private func bindExistingFixtureChat(_ session: WebAgentSession) async throws {
         let id = UUID(), path = session.provider == .claude ? "/chat/existing-fixture" : "/c/existing-fixture"
         let url = URL(string: path, relativeTo: session.provider.homeURL)!.absoluteURL
