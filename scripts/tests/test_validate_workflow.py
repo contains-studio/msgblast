@@ -82,6 +82,7 @@ class ValidateWorkflowTests(unittest.TestCase):
         native = text.split("\n  native:\n", 1)[1].split("\n  mobile:\n", 1)[0]
         mobile = text.split("\n  mobile:\n", 1)[1].split("\n  preview:\n", 1)[0]
         self.assertIn("runs-on: ubuntu-24.04", changes)
+        self.assertIn("pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]", text)
         self.assertIn("contents: read", changes)
         self.assertIn("pull-requests: read", changes)
         self.assertIn(CHECKOUT, changes)
@@ -90,6 +91,16 @@ class ValidateWorkflowTests(unittest.TestCase):
         self.assertIn('gh api --paginate "repos/$REPO/pulls/$NUMBER/files" --jq', changes)
         self.assertIn(".previous_filename // empty", changes)
         self.assertIn("GH_TOKEN: ${{ github.token }}", changes)
+        self.assertIn("EVENT_NAME: ${{ github.event_name }}", changes)
+        self.assertIn("PULL_REQUEST_DRAFT: ${{ github.event.pull_request.draft }}", changes)
+        script = changes.split("run: |\n", 1)[1]
+        self.assertIn('if [ "$PULL_REQUEST_DRAFT" = true ]; then', script)
+        self.assertIn("macOS jobs are skipped for drafts", script)
+        self.assertIn('echo "code=false" >> "$GITHUB_OUTPUT"', script)
+        self.assertIn('echo "mobile=false" >> "$GITHUB_OUTPUT"', script)
+        self.assertNotIn("${{ github.event.pull_request.draft }}", script)
+        self.assertLess(script.index('if [ "$PULL_REQUEST_DRAFT" = true ]; then'),
+                        script.index('gh api --paginate'))
         self.assertIn("all_true", changes)
         self.assertIn("code: ${{ steps.classify.outputs.code }}", changes)
         self.assertIn("mobile: ${{ steps.classify.outputs.mobile }}", changes)
