@@ -388,10 +388,17 @@ def copy_workspace(destination):
     root = ROOT.resolve()
     if destination == root or root in destination.parents:
         raise RuntimeError("Isolated workspace must be outside the source tree")
+    excluded_paths = {
+        Path("docs/evidence"),
+        Path("docs/pr-evidence"),
+        Path("docs/mockups"),
+    }
 
     def ignore(directory, names):
         skipped = {".git", "build", ".venv", "node_modules", "__pycache__"}
-        return [name for name in names if name in skipped]
+        relative_directory = Path(directory).resolve().relative_to(root)
+        return [name for name in names
+                if name in skipped or relative_directory / name in excluded_paths]
 
     shutil.copytree(ROOT, destination, ignore=ignore, symlinks=True)
     stage_icons(destination)

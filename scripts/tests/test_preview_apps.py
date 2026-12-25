@@ -192,6 +192,36 @@ class PreviewPlanTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             preview.copy_workspace(preview.ROOT / "build-preview-inside")
 
+    def test_workspace_copy_skips_only_root_media_directories(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary = Path(temporary)
+            source = temporary / "source"
+            destination = temporary / "workspace"
+            original_root = preview.ROOT
+            shutil.copytree(
+                original_root / "msgblast/AppIcon.icon", source / "msgblast/AppIcon.icon")
+            shutil.copytree(
+                original_root / "msgblast/AppIconDemo.icon", source / "msgblast/AppIconDemo.icon")
+            for path in (
+                source / "docs/evidence/screenshot.png",
+                source / "docs/pr-evidence/recording.mp4",
+                source / "docs/mockups/mockup.png",
+                source / "msgblast/Resources/mockups/x/keep.txt",
+                source / "msgblast/App/main.swift",
+                source / "README.md",
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+
+            with mock.patch.object(preview, "ROOT", source):
+                preview.copy_workspace(destination)
+
+            for path in ("docs/evidence", "docs/pr-evidence", "docs/mockups"):
+                self.assertFalse((destination / path).exists())
+            for path in ("msgblast/Resources/mockups/x/keep.txt", "msgblast/App/main.swift",
+                         "README.md"):
+                self.assertTrue((destination / path).is_file())
+
     def test_compiled_icon_colors_distinguish_the_three_artworks(self):
         self.assertEqual(preview.classify_icon_color(22, 196, 51), "green")
         self.assertEqual(preview.classify_icon_color(64, 140, 143), "blue-green")
