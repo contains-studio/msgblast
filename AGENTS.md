@@ -27,6 +27,7 @@ publishing is a separate, explicitly requested maintainer operation.
   existing work; commit only requested files. Fetch the intended upstream base,
   record its full SHA, verify ancestry, and use a descriptive `codex/` branch.
   Continue authorized work from its intended ref; report a stale base, never reset.
+  Never create a git worktree in `build/` or another ignored output directory.
 - Before feature work read [Contributing](CONTRIBUTING.md), [Build from source](docs/build-from-source.md),
   [Architecture](docs/architecture.md), and [Testing](docs/testing.md). Historical
   plans and evidence are not current setup instructions or proof of passing checks.
@@ -40,13 +41,16 @@ publishing is a separate, explicitly requested maintainer operation.
 
 ## Verify and share
 
-- Use full Xcode 27 and Python 3.11+. Package isolated previews with
-  `scripts/build_preview_apps.py`. Blue-green Dev uses live accounts; blue Demo
-  uses fixtures. Never pass `--demo` or `--isolated-demo` to Dev.
-- Always build stamped previews locally. The stamp in the app name lets
-  Launch Services and System Settings tell copies apart. Delete superseded
-  preview copies, and launch a preview by its explicit path rather than by
-  bundle id.
+- Use full Xcode 27 and Python 3.11+. For routine work, run an
+  incremental `xcodebuild` build or a targeted `-only-testing:` test in this
+  worktree. Reuse the documented `-derivedDataPath` names for native, compile, UI,
+  icon, and phone checks. Never add a path per task, and delete one only when
+  stale state breaks a build: a fresh path rebuilds everything.
+- Package a stamped preview with `scripts/build_preview_apps.py` only for evidence
+  or a runnable handoff: `--variant demo` for fixture UI evidence and
+  `--variant development` for live accounts. Build both only where these guides
+  require it. Never pass `--demo` or `--isolated-demo` to Dev. Delete superseded
+  previews and launch a preview by its explicit path rather than by bundle id.
 - Preserve production and its support folder. A new output path alone does not
   isolate state. Never send real messages, write Contacts, reset permissions, or
   request paid work merely for evidence without authorization for that workflow.

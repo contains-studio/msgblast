@@ -38,8 +38,11 @@ or force-push the default branch to get a clean base.
 
 1. Describe the problem, intended behavior, and one example of success. Keep
    unrelated changes separate.
-2. Build **msgblast Dev** and **msgblast Demo** using the build guide. Dev uses live
-   accounts; Demo uses simulated data. Start with Demo for UI work and evidence.
+2. Iterate with an incremental `xcodebuild` build or targeted test in the worktree,
+   using the named derived-data paths in the build and testing guides. Package a
+   stamped preview only for evidence or a runnable handoff: Demo uses simulated
+   data for UI work and evidence; Dev uses live accounts. Build both only when a
+   requirement in those guides requires both.
 3. Follow patterns in the relevant module. Regenerate the Xcode project when
    adding/removing Swift files or changing targets/resources. Keep existing saved
    data compatible.
