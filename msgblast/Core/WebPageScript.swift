@@ -83,6 +83,11 @@ struct WebPageScript {
         // Kept in WebKit's isolated world, never in page storage. Node identities survive
         // visibility and history-order changes; replacing old nodes invalidates continuity.
         const observation = globalThis.__msgblastObservation ??= {ids:new WeakMap(),nextID:0,interrupted:false};
+        if (!observation.fingerprintObserver) {
+            observation.revision=0;
+            observation.fingerprintObserver=new MutationObserver(()=>observation.revision++);
+            observation.fingerprintObserver.observe(document,{subtree:true,childList:true,characterData:true,attributes:true});
+        }
         const shopping=config.provider==='alexaShopping'||config.provider==='sparky';
         if(shopping) observation.documentID??=crypto.randomUUID();
         if (!observation.listening) {
@@ -312,6 +317,15 @@ struct WebPageScript {
             const ready=!!send && !send.disabled && send.getAttribute('aria-disabled')!=='true' && !send.classList.contains('rufus-submit-button--disabled');
             return {ready,retryable:candidates.length<2,reason:`${config.name}’s Send control is unavailable. Review the prepared draft.`};
         };
+        // DOM mutations cover every inspected message, card, chip, and status node.
+        // Textarea values, location, viewport and scroll position can change without one.
+        const fingerprint = () => JSON.stringify([
+            observation.revision,conversationLocation(),draft(editor()),observation.interrupted,
+            innerWidth,innerHeight,scrollX,scrollY,document.scrollingElement?.scrollLeft||0,document.scrollingElement?.scrollTop||0,
+            ...['#nav-flyout-rufus','#rufus-conversation-container','[data-testid="chat-panel"]','[role="log"]'].flatMap(selector=>
+                [...document.querySelectorAll(selector)].flatMap(e=>[e.scrollLeft,e.scrollTop])),
+            observation.sparkyPendingSince ? Math.floor((Date.now()-observation.sparkyPendingSince)/120000) : 0
+        ]);
         const inspect = () => ({...status(),messages:pathAllowed()?messages():[],submissionInterrupted:observation.interrupted,
             ...(shopping && pathAllowed() ? {actions:shoppingActions()} : {}),
             ...(config.provider==='sparky' && pathAllowed() ? {suggestedPrompts:sparkyPrompts()} : {})});
@@ -319,6 +333,7 @@ struct WebPageScript {
     }
     var signInStatus: String { helpers + "\nreturn {...status(),messages:[]};" }
     var inspect: String { provider == .muse ? MusePageScript.inspect : helpers + "\nreturn inspect();" }
+    var fingerprint: String { provider == .muse ? MusePageScript.fingerprint : helpers + "\nreturn fingerprint();" }
     // Apply the initial pane layout once per document. A user's later choice wins.
     var configureInitialLayout: String {
         if provider == .sparky {

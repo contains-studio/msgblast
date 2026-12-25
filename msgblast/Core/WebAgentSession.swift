@@ -266,6 +266,11 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     private var readinessError: String? { get { activePage?.readinessError } set { currentPage().readinessError = newValue } }
     private var receiptGenerations: [UUID: WebReceiptGeneration] = [:]
     private var manualRecoveryScopes: [UUID: (comparison: Int, page: WebReceiptGeneration)] = [:]
+    var pollFullInspectionInterval: TimeInterval = 10
+#if DEBUG
+    private(set) var fullInspectionCount = 0
+    var afterFullInspection: (@MainActor () async -> Void)?
+#endif
     private static let sharedDraftKey = "shared-account"
     public let provider: WebProvider
     public let id: WebAgentID
@@ -926,43 +931,35 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         await refresh(currentPage())
     }
 
-    private func refreshPages() async {
+    func refreshPages() async {
         guard connected, !shuttingDown, !flushingDrafts else { return }
-        for page in Array(pages.values) { await refresh(page) }
+        for page in Array(pages.values) { page.polling = true; await refresh(page) }
         await unloadInactivePages()
     }
 
     private func refresh(_ page: WebConversationPage) async {
+        let polling = page.polling
+        page.polling = false
         guard !shuttingDown, !flushingDrafts, !page.loading, !page.refreshing, pages[page.key] === page else { return }
         page.refreshing = true
         defer { page.refreshing = false }
         guard let url = page.view.url, url.scheme == "https", url.host == provider.homeURL.host else {
-            var current = WebPageSnapshot(); current.url = page.view.url?.absoluteString ?? ""
-            current.reason = "Sign in to \(provider.name) and open this comparison’s chat."
-            page.snapshot = current
-            if provider != .dots { clearAvatar(in: page) }
-            if provider == .dots, state.savedAvatar != nil || state.dotsURL != nil,
-               ["/auth/login", "/auth/logout", "/login", "/logout"].contains(page.view.url?.path ?? "") {
-                clearSavedDot(in: page)
-            }
-            publish(page)
+            handleUnavailablePage(page)
             return
         }
         let generation = page.generation
         do {
-            if (provider == .chatgpt || provider == .dots || provider.isShoppingWebsite) && !isSending && provider.isChatURL(url) {
-                _ = try await page.view.callAsyncJavaScript(script.configureInitialLayout, arguments: ["pageZoom": page.view.pageZoom], in: nil, contentWorld: .defaultClient)
+            let reused = polling ? await reusedPollingSnapshot(for: page, generation: generation) : nil
+            guard isCurrent(page, generation: generation) else { return }
+            let snapshot = try await inspectedSnapshot(for: page, url: url, generation: generation, reused: reused)
+            guard let snapshot else { return }
+            page.snapshot = snapshot.value
+#if DEBUG
+            if snapshot.didInspect, let afterFullInspection {
+                await afterFullInspection()
                 guard generation == page.generation, !shuttingDown, !flushingDrafts else { return }
             }
-            let result = try await page.view.callAsyncJavaScript(script.inspect, arguments: [:], in: nil, contentWorld: .defaultClient)
-            guard generation == page.generation, !shuttingDown, !flushingDrafts, let result else { return }
-            let fresh = try JSONDecoder().decode(WebPageSnapshot.self, from: JSONSerialization.data(withJSONObject: result))
-            // WebKit can expose the destination before its new document replaces about:blank.
-            guard let inspectedURL = URL(string: fresh.url), let displayedURL = page.view.url,
-                  inspectedURL == displayedURL ||
-                  (provider.canonicalConversationURL(inspectedURL) != nil &&
-                   provider.canonicalConversationURL(inspectedURL) == provider.canonicalConversationURL(displayedURL)) else { return }
-            page.snapshot = fresh
+#endif
             if provider == .dots, page.snapshot.signedOut == true {
                 clearSavedDot(in: page)
                 publish(page)
@@ -995,6 +992,9 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             }
             publish(page)
             await refreshAvatar(in: page, generation: generation)
+            guard generation == page.generation, !shuttingDown, !flushingDrafts else { return }
+            page.fingerprint = snapshot.fingerprint
+            if snapshot.didInspect { page.lastFullInspection = Date() }
         } catch {
             guard generation == page.generation, !shuttingDown, !flushingDrafts else { return }
             if storageFailed {
@@ -1007,6 +1007,59 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             if provider != .dots { clearAvatar(in: page) }
             publish(page)
         }
+    }
+
+    private func handleUnavailablePage(_ page: WebConversationPage) {
+        var snapshot = WebPageSnapshot(); snapshot.url = page.view.url?.absoluteString ?? ""
+        snapshot.reason = "Sign in to \(provider.name) and open this comparison’s chat."
+        page.snapshot = snapshot
+        if provider != .dots { clearAvatar(in: page) }
+        if provider == .dots, state.savedAvatar != nil || state.dotsURL != nil,
+           ["/auth/login", "/auth/logout", "/login", "/logout"].contains(page.view.url?.path ?? "") {
+            clearSavedDot(in: page)
+        }
+        publish(page)
+    }
+
+    private func reusedPollingSnapshot(for page: WebConversationPage, generation: Int) async -> (value: WebPageSnapshot, fingerprint: String)? {
+        let fingerprint = (try? await page.view.callAsyncJavaScript(script.fingerprint, arguments: [:], in: nil, contentWorld: .defaultClient)) as? String
+        guard isCurrent(page, generation: generation), let fingerprint,
+              fingerprint == page.fingerprint, let lastFullInspection = page.lastFullInspection,
+              Date().timeIntervalSince(lastFullInspection) < pollFullInspectionInterval else { return nil }
+        page.fingerprint = nil
+        return (page.snapshot, fingerprint)
+    }
+
+    private func inspectedSnapshot(for page: WebConversationPage, url: URL, generation: Int, reused: (value: WebPageSnapshot, fingerprint: String)?) async throws -> (value: WebPageSnapshot, fingerprint: String?, didInspect: Bool)? {
+        if let reused { return (reused.value, reused.fingerprint, false) }
+        page.fingerprint = nil
+        let layoutApplies = (provider == .chatgpt || provider == .dots || provider.isShoppingWebsite) && provider.isChatURL(url)
+        let layoutDeferred = layoutApplies && isSending
+        if layoutApplies && !isSending {
+            _ = try await page.view.callAsyncJavaScript(script.configureInitialLayout, arguments: ["pageZoom": page.view.pageZoom], in: nil, contentWorld: .defaultClient)
+            guard isCurrent(page, generation: generation) else { return nil }
+        }
+        let fingerprint = (try? await page.view.callAsyncJavaScript(script.fingerprint, arguments: [:], in: nil, contentWorld: .defaultClient)) as? String
+        guard isCurrent(page, generation: generation) else { return nil }
+#if DEBUG
+        fullInspectionCount += 1
+#endif
+        let result = try await page.view.callAsyncJavaScript(script.inspect, arguments: [:], in: nil, contentWorld: .defaultClient)
+        guard isCurrent(page, generation: generation), let result else { return nil }
+        let value = try JSONDecoder().decode(WebPageSnapshot.self, from: JSONSerialization.data(withJSONObject: result))
+        guard inspectedSnapshotMatchesPage(value, page: page) else { return nil }
+        return (value, layoutDeferred ? nil : fingerprint, true)
+    }
+
+    private func inspectedSnapshotMatchesPage(_ snapshot: WebPageSnapshot, page: WebConversationPage) -> Bool {
+        // WebKit can expose the destination before its new document replaces about:blank.
+        guard let inspectedURL = URL(string: snapshot.url), let displayedURL = page.view.url else { return false }
+        return inspectedURL == displayedURL || (provider.canonicalConversationURL(inspectedURL) != nil &&
+            provider.canonicalConversationURL(inspectedURL) == provider.canonicalConversationURL(displayedURL))
+    }
+
+    private func isCurrent(_ page: WebConversationPage, generation: Int) -> Bool {
+        generation == page.generation && !shuttingDown && !flushingDrafts
     }
 
     private func recordDraft(in page: WebConversationPage, from snapshot: WebPageSnapshot) throws {
@@ -2779,7 +2832,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     }
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard let page = page(for: webView) else { return }
-        page.generation += 1; page.loading = true; page.snapshot = WebPageSnapshot()
+        page.generation += 1; page.loading = true; page.snapshot = WebPageSnapshot(); page.fingerprint = nil; page.lastFullInspection = nil
         if provider != .dots { clearAvatar(in: page) }; page.restoredDraft = false
         publish(page)
     }
@@ -2805,7 +2858,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     }
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let page = page(for: webView) else { return }
-        page.generation += 1; page.loading = false; page.snapshot = WebPageSnapshot()
+        page.generation += 1; page.loading = false; page.snapshot = WebPageSnapshot(); page.fingerprint = nil; page.lastFullInspection = nil
         if provider != .dots { clearAvatar(in: page) }
         page.error = "\(provider.name)’s web process stopped. Reload its page. Pending submissions will not be resent."
         publish(page)
@@ -2871,6 +2924,9 @@ private final class WebConversationPage {
     var avatar: Data?
     var restoredDraft = false
     var lastUsed = Date()
+    var polling = false
+    var fingerprint: String?
+    var lastFullInspection: Date?
     init(comparisonID: UUID?, view: WKWebView) { self.comparisonID = comparisonID; self.view = view }
 }
 
