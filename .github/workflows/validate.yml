@@ -45,7 +45,6 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.pull_request.number }}
           EVENT_NAME: ${{ github.event_name }}
-          PULL_REQUEST_DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           all_true() {
             echo "code=true" >> "$GITHUB_OUTPUT"
@@ -55,7 +54,7 @@ jobs:
             all_true
             exit 0
           fi
-          if [ "$PULL_REQUEST_DRAFT" = true ]; then
+          if [ "$(gh api "repos/$REPO/pulls/$NUMBER" --jq .draft)" = true ]; then
             echo "macOS jobs are skipped for drafts; mark the pull request ready for review or run the workflow manually."
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "mobile=false" >> "$GITHUB_OUTPUT"
