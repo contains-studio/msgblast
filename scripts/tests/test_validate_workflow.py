@@ -92,14 +92,14 @@ class ValidateWorkflowTests(unittest.TestCase):
         self.assertIn(".previous_filename // empty", changes)
         self.assertIn("GH_TOKEN: ${{ github.token }}", changes)
         self.assertIn("EVENT_NAME: ${{ github.event_name }}", changes)
-        self.assertIn("PULL_REQUEST_DRAFT: ${{ github.event.pull_request.draft }}", changes)
+        self.assertNotIn("github.event.pull_request.draft", changes)
         script = changes.split("run: |\n", 1)[1]
-        self.assertIn('if [ "$PULL_REQUEST_DRAFT" = true ]; then', script)
+        self.assertIn('draft=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .draft) || draft=unknown', script)
+        self.assertIn('if [ "$draft" = true ]; then', script)
         self.assertIn("macOS jobs are skipped for drafts", script)
         self.assertIn('echo "code=false" >> "$GITHUB_OUTPUT"', script)
         self.assertIn('echo "mobile=false" >> "$GITHUB_OUTPUT"', script)
-        self.assertNotIn("${{ github.event.pull_request.draft }}", script)
-        self.assertLess(script.index('if [ "$PULL_REQUEST_DRAFT" = true ]; then'),
+        self.assertLess(script.index('if [ "$draft" = true ]; then'),
                         script.index('gh api --paginate'))
         self.assertIn("all_true", changes)
         self.assertIn("code: ${{ steps.classify.outputs.code }}", changes)
