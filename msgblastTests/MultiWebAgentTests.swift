@@ -2102,8 +2102,9 @@ final class MultiWebAgentTests: XCTestCase {
     }
 
     func testPollFingerprintForcesAFullInspectAtItsSafetyNetInterval() async throws {
-        let session = WebAgentSession(provider: .chatgpt, storageURL: temporaryDirectory().appendingPathComponent("state.json"), fixture: true, museApp: .shared, pollFullInspectionInterval: 0)
+        let session = WebAgentSession(provider: .chatgpt, storageURL: temporaryDirectory().appendingPathComponent("state.json"), fixture: true)
         defer { session.beginShutdown() }
+        session.pollFullInspectionInterval = 0
         session.connect(automaticallyRefresh: false)
         try await waitFor { session.snapshot.ready }
         await session.refresh()
