@@ -228,6 +228,9 @@ public enum DecisionQueue {
     private static func shoppingActionItems(for comparison: Comparison, input: DecisionQueueInput) -> [DecisionItem] {
         guard let perAgent = input.webActions[comparison.id] else { return [] }
         return comparison.resolvedWebAgentIDs.compactMap { agentID in
+            if let snapshot = input.agentSnapshots[agentID], !snapshot.isEnabled || !snapshot.isAvailableInBuild {
+                return nil
+            }
             guard let actions = perAgent[agentID], !actions.labels.isEmpty else { return nil }
             let agentName = input.agentSnapshots[agentID]?.name ?? agentID.provider.name
             let preview = input.webLatestReply[comparison.id]?[agentID]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -291,7 +294,7 @@ public enum DecisionQueue {
     private static func detectBlocker(for comparison: Comparison, snapshot: DecisionAgentSnapshot, now: Date) -> (blocker: DecisionBlockerKind, reason: String)? {
         let comparisonAttempts = snapshot.attempts.filter { $0.comparisonID == comparison.id }
         if comparisonAttempts.contains(where: { $0.isAwaitingReply(now: now) }) { return nil }
-        if let attempt = comparisonAttempts.last(where: { $0.blocksAsIncomplete(now: now) }) {
+        if let attempt = comparisonAttempts.first(where: { $0.blocksAsIncomplete(now: now) }) {
             let reason = attempt.detail ?? "The last request to \(snapshot.name) was incomplete. Review it and acknowledge before sending again."
             return (.incompleteAttempt(attemptID: attempt.id), reason)
         }
@@ -309,7 +312,7 @@ public enum DecisionQueue {
                 : .desktopRecovery(canReconnect: snapshot.desktopInstalled)
             return (kind, recovery)
         }
-        if let latest = attempts.last, latest.status == .notSent, let detail = latest.detail, isInterstitialMessage(detail) {
+        if let latest = attempts.first, latest.status == .notSent, let detail = latest.detail, isInterstitialMessage(detail) {
             return (.desktopInterstitial(canReconnect: snapshot.desktopInstalled), detail)
         }
         return nil

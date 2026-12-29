@@ -298,13 +298,14 @@ struct DecisionQueueView: View {
     }
 
     private func chooseShoppingAction(_ label: String, offerID: String, comparisonID: UUID, agentID: WebAgentID) async {
-        guard !working, !model.busy, !model.webBroadcastBusy else { return }
-        guard let session = web.session(for: agentID), let offered = session.actionsForComparison(comparisonID),
+        guard !working, !model.busy, !model.webBroadcastBusy, model.comparison(comparisonID)?.endedAt == nil else { return }
+        guard let session = web.session(for: agentID), session.isEnabled, session.provider.isAvailableInBuild,
+              let offered = session.actionsForComparison(comparisonID),
               offered.offerID == offerID, offered.labels.contains(label) else {
             actionError = "Those choices changed. Review the comparison before choosing."
             return
         }
-        working = true; actionError = nil; defer { working = false }
+        working = true; actionError = nil; model.webBroadcastBusy = true; defer { working = false }
         _ = await model.sendDirect(label, to: session, existingID: comparisonID, interactive: false, action: offerID)
     }
 
@@ -360,6 +361,7 @@ extension DecisionQueue {
         for comparison in model.state.comparisons where comparison.endedAt == nil {
             for agentID in comparison.resolvedWebAgentIDs {
                 guard let session = web.session(for: agentID),
+                      session.isEnabled, session.provider.isAvailableInBuild,
                       let actions = session.actionsForComparison(comparison.id) else { continue }
                 webActions[comparison.id, default: [:]][agentID] = actions
                 if let reply = session.messagesForComparison(comparison.id).last(where: { $0.role != "user" })?.text {

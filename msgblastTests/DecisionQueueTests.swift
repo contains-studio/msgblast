@@ -116,6 +116,37 @@ final class DecisionQueueTests: XCTestCase {
         guard case .blockedAgent(_, _, _, "Claude Code", .signInRequired(.claude), _) = items[2].kind else { return XCTFail("Expected CLI sign-in") }
     }
 
+    func testExcludesDisabledAndUnavailableShoppingAgentsAndPrefersNewestAttempt() {
+        let disabledID = WebAgentID(provider: .alexaShopping)
+        let unavailableID = WebAgentID(provider: .sparky)
+        let desktopID = WebAgentID(provider: .claudeApp)
+        let comparison = makeComparison("Shop kettles", created: now, webAgents: [disabledID, unavailableID, desktopID])
+
+        var newest = WebSendAttempt(text: "Newest attempt", status: .uncertain)
+        newest.created = now.addingTimeInterval(-10); newest.comparisonID = comparison.id
+        var older = WebSendAttempt(text: "Older attempt", status: .uncertain)
+        older.created = now.addingTimeInterval(-50); older.comparisonID = comparison.id
+
+        let disabled = DecisionAgentSnapshot(agentID: disabledID, name: "Alexa Shopping", isEnabled: false)
+        let unavailable = DecisionAgentSnapshot(agentID: unavailableID, name: "Sparky", isAvailableInBuild: false)
+        let desktop = DecisionAgentSnapshot(agentID: desktopID, name: "Claude", desktopInstalled: true, desktopReady: true, attempts: [newest, older])
+
+        let items = DecisionQueue.build(from: DecisionQueueInput(
+            comparisons: [comparison],
+            webActions: [comparison.id: [
+                disabledID: WebPageActions(messageID: "m1", labels: ["Buy now"]),
+                unavailableID: WebPageActions(messageID: "m2", labels: ["Compare"])
+            ]],
+            agentSnapshots: [disabledID: disabled, unavailableID: unavailable, desktopID: desktop]
+        ), now: now)
+
+        XCTAssertEqual(items.count, 1)
+        guard case .blockedAgent(_, _, desktopID, _, .incompleteAttempt(let attemptID), _) = items[0].kind else {
+            return XCTFail("Expected only newest incomplete attempt from enabled agent")
+        }
+        XCTAssertEqual(attemptID, newest.id)
+    }
+
     private func makeComparison(_ prompt: String, created: Date, webAgents: [WebAgentID]) -> Comparison {
         var comparison = Comparison(prompt: prompt, members: [])
         comparison.created = created; comparison.setWebAgents(webAgents)
