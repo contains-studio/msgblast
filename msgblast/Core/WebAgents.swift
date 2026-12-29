@@ -194,7 +194,14 @@ public final class WebAgents: ObservableObject {
         return providers
     }
     public var hasConnectedWebSessions: Bool { sessions.contains { !$0.provider.usesNativeConversation && $0.connected } }
-    public func saveBrowserDrafts() async throws { for session in sessions { try await session.saveBrowserDrafts() } }
+    public func saveBrowserDrafts() async throws {
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for session in sessions {
+                group.addTask { try await session.saveBrowserDrafts() }
+            }
+            try await group.waitForAll()
+        }
+    }
     public var hasNativeRequests: Bool { sessions.contains { $0.provider.usesNativeConversation && $0.isSending } }
     /// A private reply may proceed after a broadcast's inputs have finished,
     /// provided no other request owns the same native app surface.
@@ -215,7 +222,11 @@ public final class WebAgents: ObservableObject {
     public func cancelAndWait() async {
         beginShutdown()
         _ = await preparation?.value
-        for session in sessions { await session.cancelAndWait() }
+        await withTaskGroup(of: Void.self) { group in
+            for session in sessions {
+                group.addTask { await session.cancelAndWait() }
+            }
+        }
     }
     private static func executionGroups(_ sessions: [WebAgentSession]) -> [[WebAgentSession]] {
         var groups: [[WebAgentSession]] = []

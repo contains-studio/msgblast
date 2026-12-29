@@ -77,8 +77,9 @@ final class OnboardingController: ObservableObject {
         guard !checkingPermissions else { return }
         checkingPermissions = true
         defer { checkingPermissions = false }
-        await messagesPermissions.refresh(model: model)
-        await appPermissions.refresh(demo: model.demo)
+        async let messages: Void = messagesPermissions.refresh(model: model)
+        async let apps: Void = appPermissions.refresh(demo: model.demo)
+        _ = await (messages, apps)
         // Saved sections describe completed setup, never a cached permission
         // grant. Revalidate them whenever the app returns from System Settings.
         if state.permissionsCompleted == true {
