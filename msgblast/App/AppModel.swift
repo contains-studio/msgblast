@@ -16,9 +16,16 @@ private actor MessagesHistoryLoader {
     }
 
     func poll(path: String, existing: MessagesDatabase?, lastVersion: Int64?, chatStarts: [String: Int64]) throws -> PollResult {
-        let db = try existing ?? MessagesDatabase(path: path)
-        let version = try db.changeVersion()
-        if let lastVersion, version == lastVersion { return .unchanged }
+        let db: MessagesDatabase
+        let version: Int64
+        if let existing, let current = try? existing.changeVersion() {
+            if let lastVersion, current == lastVersion { return .unchanged }
+            db = existing
+            version = current
+        } else {
+            db = try MessagesDatabase(path: path)
+            version = try db.changeVersion()
+        }
         let chats = try db.chats()
         var messages: [String: [Message]] = [:]
         messages.reserveCapacity(chatStarts.count)
@@ -342,13 +349,15 @@ final class AppModel: ObservableObject {
         }
     }
     private func comparisonChatStarts() -> [String: Int64] {
-        var starts: [String: Int64] = [:]
+        var anchored: [String: Int64?] = [:]
         for member in state.comparisons.flatMap(\.members) {
-            let row = member.anchor?.rowID ?? 0
-            if let existing = starts[member.chat.id] { starts[member.chat.id] = min(existing, row) }
-            else { starts[member.chat.id] = row }
+            if let row = member.anchor?.rowID {
+                anchored[member.chat.id] = anchored[member.chat.id].flatMap { $0 }.map { min($0, row) } ?? row
+            } else if anchored[member.chat.id] == nil {
+                anchored[member.chat.id] = .some(nil)
+            }
         }
-        return starts
+        return anchored.mapValues { $0 ?? 0 }
     }
     private func applyDatabaseSnapshot(_ snapshot: MessagesHistoryLoader.Snapshot) throws {
         database = snapshot.database
