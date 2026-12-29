@@ -57,3 +57,6 @@ PY_REVIEW
 
 xcrun swiftc "${web_flags[@]}" "$web_root/msgblast/App/AppUpdater.swift" "$web_root/scripts/fixtures/web_broadcast_lifecycle.swift" -o "$web_tmp/lifecycle"
 "$web_tmp/lifecycle"
+
+xcrun swiftc "${web_flags[@]}" "${web_sources[@]}" "$web_root/scripts/fixtures/wants_auth_model.swift" -o "$web_tmp/wants-auth"
+"$web_tmp/wants-auth" --demo --isolated-demo

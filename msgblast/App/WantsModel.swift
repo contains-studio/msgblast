@@ -35,20 +35,42 @@ import msgblastRemoteProtocol
             forwardAgents = try c.decodeIfPresent([String].self, forKey: .forwardAgents) ?? []
         }
     }
+    enum AuthState {
+        case signedOut
+        case signingIn(callback: WantOAuthCallback, task: Task<Void, Never>)
+        case signedIn(session: Int, credential: WantCredential, service: any WantService)
+
+        var signedInSession: (session: Int, credential: WantCredential, service: any WantService)? {
+            guard case .signedIn(let session, let credential, let service) = self else { return nil }
+            return (session, credential, service)
+        }
+
+        func activeSession(_ session: Int) -> (credential: WantCredential, service: any WantService)? {
+            guard case .signedIn(let current, let credential, let service) = self, current == session else { return nil }
+            return (credential, service)
+        }
+
+        func isActiveSession(_ session: Int) -> Bool { activeSession(session) != nil }
+        var isSignedIn: Bool { signedInSession != nil }
+        var isSigningIn: Bool { if case .signingIn = self { true } else { false } }
+        var isSignedOut: Bool { if case .signedOut = self { true } else { false } }
+    }
+
     /// Every event type on the lists this credential writes, in one poll.
     static let activity = "list.activity"
     static var endpoint: URL {
-        UserDefaults.standard.string(forKey: "WantMCPURL").flatMap(URL.init(string:)) ?? URL(string: "https://mcp.wantmcp.com/mcp")!
+        UserDefaults.standard.string(forKey: "WantMCPURL").flatMap(URL.init(string:)) ?? WantOAuth.resource
     }
 
-    @Published private(set) var signedIn: Bool
+    @Published private(set) var authState: AuthState = .signedOut
+    var signedIn: Bool { authState.isSignedIn }
+    var signingIn: Bool { authState.isSigningIn }
     @Published private(set) var lists: [WantList] = []
     @Published private(set) var comments: [String: [WantComment]] = [:]
     @Published private(set) var suggestions: [String: [WantEntry]] = [:]
     /// Each opened item's entries by item id, from `get_item_entries`.
     @Published private(set) var entries: [String: [WantEntry]] = [:]
     @Published private(set) var saved = Saved()
-    @Published private(set) var signingIn = false
     @Published private(set) var answering: Set<String> = []
     @Published private(set) var sendsInFlight = 0
     var sending: Bool { sendsInFlight > 0 }
@@ -58,20 +80,17 @@ import msgblastRemoteProtocol
     private let fileURL: URL
     /// False when `wants.json` exists but could not be read: it is kept, not overwritten.
     private var canSave = true
-    private var credential: WantCredential?
-    private var service: WantService!
     private var accessMonitor: Task<Void, Never>?
     private var removedLists: Set<String> = []
     private var poller: Task<Void, Never>?
     private var latestReload = UUID()
     private var reloadPending = false
-    /// Bumped on sign-out so requests still in flight from the old sign-in are discarded.
-    private var session = 0
+    /// Monotonic id allocator so every new sign-in gets a distinct session id.
+    private var nextSession = 1
     private var forwardingRevision = 0
-    private var callback: WantOAuthCallback?
-    private var authorization: Task<Void, Never>?
     private var refreshing: Task<String, Error>?
     private var rotation = WantTokenRotation()
+    private var pendingDemoService: WantFixture?
     private lazy var sends = AgentControlSends(model: app, source: .wants)
     private let keychain: WantKeychain
     private var forwardingGrant: String { saved.grantID?.uuidString ?? "unbound" }
@@ -88,30 +107,37 @@ import msgblastRemoteProtocol
         catch let error as CocoaError where error.code == .fileReadNoSuchFile {}
         catch { canSave = false; self.error = "Wants settings could not be read. The existing file has been preserved." }
         if app.demo {
-            signedIn = true
-            service = WantFixture(activityDelay: 60)
+            let session = allocateSession()
+            authState = .signedIn(session: session, credential: WantCredential(accessToken: "demo"), service: WantFixture(activityDelay: 60))
         } else {
-            credential = keychain.read()
-            removedLists = credential?.removedLists ?? []
-            signedIn = credential != nil
-            if var existing = credential, existing.grantID == nil {
-                existing.grantID = UUID()
-                if keychain.save(existing) { credential = existing }
-            }
-            if credential?.grantID == nil || saved.grantID != credential?.grantID {
-                saved = Saved()
-                saved.grantID = credential?.grantID
-            }
-            connectService()
+            authState = restoreStoredSession()
         }
         if forwardingRevoked { saved.forwardActivity = false }
     }
 
+    private func restoreStoredSession() -> AuthState {
+        guard var existing = keychain.read() else {
+            saved = Saved()
+            return .signedOut
+        }
+        removedLists = existing.removedLists ?? []
+        if existing.grantID == nil {
+            var migrated = existing
+            migrated.grantID = UUID()
+            if keychain.save(migrated) { existing = migrated }
+        }
+        if existing.grantID == nil || saved.grantID != existing.grantID {
+            saved = Saved()
+            saved.grantID = existing.grantID
+        }
+        let session = allocateSession()
+        return .signedIn(session: session, credential: existing, service: makeService(for: session))
+    }
+
     func start() {
-        guard signedIn, poller == nil else { return }
-        if keychain.endpoint == WantOAuth.resource, let client = service as? WantMCPClient {
-            let generation = session
-            accessMonitor = Task { await followAccess(client, generation: generation) }
+        guard let active = authState.signedInSession, poller == nil else { return }
+        if keychain.endpoint == WantOAuth.resource, let client = active.service as? WantMCPClient {
+            accessMonitor = Task { [weak self] in await self?.followAccess(client, session: active.session) }
         }
         poller = Task { [weak self] in
             await self?.reload()
@@ -123,20 +149,19 @@ import msgblastRemoteProtocol
     }
 
     @discardableResult func reload() async -> Bool {
-        guard signedIn, let service else { return false }
+        guard let active = authState.signedInSession else { return false }
         let reloadID = UUID()
         latestReload = reloadID
-        let session = self.session
         do {
             let result = try await WantReload.load(
-                service: service,
+                service: active.service,
                 removedLists: removedLists,
                 openItemIDs: Set(entries.keys),
                 checkActive: { @MainActor in
-                    guard self.latestReload == reloadID, self.session == session else { throw CancellationError() }
+                    guard self.latestReload == reloadID, self.authState.isActiveSession(active.session) else { throw CancellationError() }
                 }
             )
-            guard latestReload == reloadID, self.session == session else { throw CancellationError() }
+            guard latestReload == reloadID, authState.isActiveSession(active.session) else { throw CancellationError() }
             lists = result.lists
             comments = result.comments
             suggestions = result.suggestions
@@ -144,7 +169,10 @@ import msgblastRemoteProtocol
             reloadPending = false
             return true
         } catch {
-            if session == self.session, latestReload == reloadID { reloadPending = true; fail(error) }
+            if authState.isActiveSession(active.session), latestReload == reloadID {
+                reloadPending = true
+                fail(error, session: active.session)
+            }
             return false
         }
     }
@@ -152,25 +180,35 @@ import msgblastRemoteProtocol
     // MARK: Sign-in
 
     func signIn() async {
-        guard !signedIn, !signingIn else { return }
+        guard authState.isSignedOut else { return }
         if app.demo {
+            pendingDemoService = nil
             store(WantCredential(accessToken: "demo"))
             return
         }
-        signingIn = true; error = nil
+        await runSignIn { try await self.authorize($0) }
+    }
+
+    private func runSignIn(authorize: @escaping @MainActor (WantOAuthCallback) async throws -> WantCredential) async {
+        guard authState.isSignedOut else { return }
+        pendingDemoService = nil
+        error = nil
         let callback = WantOAuthCallback()
-        self.callback = callback
         let task = Task {
             do {
                 let grant = try await authorize(callback)
                 try Task.checkCancellation()
+                guard case .signingIn(let active, _) = self.authState, active === callback else { return }
+                callback.stop()
                 store(grant)
             } catch is CancellationError {
-            } catch { if !Task.isCancelled { fail(error) } }
+            } catch {
+                if !Task.isCancelled, case .signingIn(let active, _) = self.authState, active === callback { fail(error) }
+            }
         }
-        authorization = task
+        authState = .signingIn(callback: callback, task: task)
         await task.value
-        if self.callback === callback { cancelSignIn() }
+        if case .signingIn(let active, _) = authState, active === callback { cancelSignIn() }
     }
 
     private func authorize(_ callback: WantOAuthCallback) async throws -> WantCredential {
@@ -189,20 +227,25 @@ import msgblastRemoteProtocol
     }
 
     func cancelSignIn() {
-        authorization?.cancel(); authorization = nil
-        callback?.stop(); callback = nil
-        signingIn = false
+        guard case .signingIn(let callback, let task) = authState else { return }
+        authState = .signedOut
+        task.cancel()
+        callback.stop()
     }
 
-    var claim: WantClaim? { credential?.claim.flatMap { removedLists.contains($0.listID) ? nil : $0 } }
+    var claim: WantClaim? {
+        authState.signedInSession?.credential.claim.flatMap { removedLists.contains($0.listID) ? nil : $0 }
+    }
 
     func startList(title: String, format: WantFormat) async throws -> WantCredential {
         guard canSave else { throw WantError.server("Wants settings could not be read. The existing file has been preserved.") }
-        guard !signedIn, !signingIn else { throw CancellationError() }
+        guard authState.isSignedOut else { throw CancellationError() }
         if app.demo {
             let fixture = WantFixture()
-            service = fixture
-            return await fixture.startList(title: title, format: format)
+            let grant = await fixture.startList(title: title, format: format)
+            guard authState.isSignedOut else { throw CancellationError() }
+            pendingDemoService = fixture
+            return grant
         } else {
             guard keychain.endpoint == WantOAuth.resource else { throw WantError.server("Start a list requires The Want MCP.") }
             return try await WantClaim.start(title: title, format: format)
@@ -210,34 +253,46 @@ import msgblastRemoteProtocol
     }
 
     func saveStartedList(_ grant: WantCredential) throws {
-        guard !signedIn, !signingIn else { throw CancellationError() }
-        guard store(grant) else { throw WantError.server("The list was created. Retry saving it on this Mac.") }
+        guard authState.isSignedOut else { throw CancellationError() }
+        guard store(grant, demoService: pendingDemoService) else {
+            throw WantError.server("The list was created. Retry saving it on this Mac.")
+        }
+        pendingDemoService = nil
     }
 
     func keepList(_ claim: WantClaim) {
-        guard self.claim == claim, claim.active else { return }
-        if app.demo { credential?.claim = nil; objectWillChange.send() }
-        else { NSWorkspace.shared.open(claim.url) }
+        guard let active = authState.signedInSession, self.claim == claim, claim.active else { return }
+        if app.demo {
+            var updated = active.credential
+            updated.claim = nil
+            setCredential(updated, for: active.session)
+        } else {
+            NSWorkspace.shared.open(claim.url)
+        }
     }
 
     func useWriteKey(_ text: String) -> Bool {
-        guard !signedIn, !signingIn else { return false }
+        guard authState.isSignedOut else { return false }
         guard let credential = WantCredential.writeKey(text) else { error = "That isn't a write key. Keys start with wk_."; return false }
         error = nil
+        pendingDemoService = nil
         return store(credential)
     }
 
     func signOut() {
+        cancelSignIn()
         accessMonitor?.cancel(); accessMonitor = nil; removedLists.removeAll()
-        poller?.cancel(); poller = nil; session += 1; latestReload = UUID()
+        poller?.cancel(); poller = nil; latestReload = UUID()
         refreshing?.cancel(); refreshing = nil; rotation.received = nil
+        pendingDemoService = nil
         if !app.demo, !keychain.delete() { error = "Signed out on this Mac. The Keychain could not remove the saved key." }
-        credential = nil; reloadPending = false; answering = []
-        signedIn = false; lists = []; comments = [:]; suggestions = [:]; entries = [:]
+        reloadPending = false; answering = []
+        authState = .signedOut
+        lists = []; comments = [:]; suggestions = [:]; entries = [:]
         if !update({ $0 = Saved() }) { saved = Saved() }
     }
 
-    @discardableResult private func store(_ grant: WantCredential) -> Bool {
+    @discardableResult private func store(_ grant: WantCredential, demoService: (any WantService)? = nil) -> Bool {
         var credential = grant
         credential.grantID = UUID()
         guard app.demo || WantMCPClient.allowsEndpoint(keychain.endpoint) else { error = "Use an HTTPS Want MCP endpoint, or HTTP on localhost."; return false }
@@ -245,59 +300,67 @@ import msgblastRemoteProtocol
         clean.grantID = credential.grantID
         guard update({ $0 = clean }) else { return false }
         guard app.demo || keychain.save(credential) else { error = "msgblast could not save your sign-in to the Keychain."; return false }
-        session += 1
-        self.credential = credential
-        if !app.demo { connectService() }
-        signedIn = true
+        let session = allocateSession()
+        let service: any WantService = app.demo ? (demoService ?? WantFixture(activityDelay: 60)) : makeService(for: session)
+        authState = .signedIn(session: session, credential: credential, service: service)
         start()
         return true
     }
 
-    private func connectService() {
+    private func allocateSession() -> Int {
+        defer { nextSession += 1 }
+        return nextSession
+    }
+
+    private func setCredential(_ credential: WantCredential, for session: Int) {
+        guard case .signedIn(let current, _, let service) = authState, current == session else { return }
+        authState = .signedIn(session: current, credential: credential, service: service)
+    }
+
+    private func makeService(for session: Int) -> any WantService {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
-        let generation = session
-        service = WantMCPClient(endpoint: keychain.endpoint, version: version, renew: { [weak self] refused in
+        return WantMCPClient(endpoint: keychain.endpoint, version: version, renew: { [weak self] refused in
             guard let self else { throw CancellationError() }
-            return try await self.token(for: generation, refused: refused)
+            return try await self.token(for: session, refused: refused)
         }) { [weak self] in
             guard let self else { throw CancellationError() }
-            return try await self.token(for: generation)
+            return try await self.token(for: session)
         }
     }
 
     /// The bearer token, refreshed first when an OAuth token is about to expire.
-    private func token(for generation: Int, refused: String? = nil) async throws -> String {
-        let credential = try currentCredential(for: generation)
+    private func token(for session: Int, refused: String? = nil) async throws -> String {
+        let credential = try currentCredential(for: session)
         if let refused {
             guard refused == credential.accessToken else { return credential.accessToken }
             guard credential.refreshToken != nil else { throw WantError.unauthorized(resourceMetadata: nil) }
         } else if credential.refreshToken == nil || (credential.expiresAt ?? .distantFuture) >= Date().addingTimeInterval(60) {
             return credential.accessToken
         }
-        let task = refreshing ?? refresh(credential, generation: generation)
+        let task = refreshing ?? refresh(credential, session: session)
         let token = try await task.value
-        guard generation == session else { throw CancellationError() }
+        guard authState.isActiveSession(session) else { throw CancellationError() }
         return token
     }
 
-    private func currentCredential(for generation: Int) throws -> WantCredential {
-        guard generation == session, let credential else { throw CancellationError() }
-        if let next = try rotation.persist(replacing: credential, using: { [keychain] next in
+    private func currentCredential(for session: Int) throws -> WantCredential {
+        guard let active = authState.activeSession(session) else { throw CancellationError() }
+        if let next = try rotation.persist(replacing: active.credential, using: { [keychain] next in
             guard keychain.save(next) else { throw WantError.server("msgblast could not save your refreshed sign-in to the Keychain.") }
         }) {
-            self.credential = next
+            setCredential(next, for: session)
             return next
         }
-        return credential
+        return active.credential
     }
 
-    private func refresh(_ credential: WantCredential, generation: Int) -> Task<String, Error> {
+    private func refresh(_ credential: WantCredential, session: Int) -> Task<String, Error> {
         let task = Task {
-            defer { if session == generation { refreshing = nil } }
+            defer { if authState.isActiveSession(session) { refreshing = nil } }
             let next = try await WantOAuth.refresh(credential, resource: keychain.endpoint)
-            guard session == generation else { throw CancellationError() }
+            guard authState.isActiveSession(session) else { throw CancellationError() }
             rotation.received = next
-            return try currentCredential(for: generation).accessToken
+            return try currentCredential(for: session).accessToken
         }
         refreshing = task
         return task
@@ -305,26 +368,30 @@ import msgblastRemoteProtocol
 
     /// Loads an item's entries when it is opened, and again when the event feed reports changes.
     func loadEntries(_ item: WantItem) async {
-        guard signedIn, lists.contains(where: { $0.items?.contains(where: { $0.id == item.id }) == true }) else { return }
-        let session = self.session
+        guard let active = authState.signedInSession,
+              lists.contains(where: { $0.items?.contains(where: { $0.id == item.id }) == true }) else { return }
         do {
-            let loaded = try await service.entries(itemID: item.id)
-            if session == self.session, lists.contains(where: { $0.items?.contains(where: { $0.id == item.id }) == true }) { entries[item.id] = loaded }
-        } catch { if session == self.session { fail(error) } }
+            let loaded = try await active.service.entries(itemID: item.id)
+            if authState.isActiveSession(active.session),
+               lists.contains(where: { $0.items?.contains(where: { $0.id == item.id }) == true }) {
+                entries[item.id] = loaded
+            }
+        } catch {
+            if authState.isActiveSession(active.session) { fail(error, session: active.session) }
+        }
     }
 
     // MARK: Items and blasts
 
     func addItem(_ text: String, to list: WantList) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, signedIn, !removedLists.contains(list.id), let service else { return false }
-        let generation = session
-        do { _ = try await service.addItem(listID: list.id, text: text) }
+        guard !text.isEmpty, let active = authState.signedInSession, !removedLists.contains(list.id) else { return false }
+        do { _ = try await active.service.addItem(listID: list.id, text: text) }
         catch {
-            if generation == session { fail(error) }
+            if authState.isActiveSession(active.session) { fail(error, session: active.session) }
             return false
         }
-        guard generation == session else { return false }
+        guard authState.isActiveSession(active.session) else { return false }
         await reload()
         return true
     }
@@ -336,32 +403,33 @@ import msgblastRemoteProtocol
 
     @discardableResult func answer(_ question: WantQuestion, with text: String) async -> Bool {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard signedIn, !text.isEmpty, lists.contains(where: { $0.items?.contains(where: { $0.openQuestion?.id == question.id }) == true }), answering.insert(question.id).inserted else { return false }
-        let generation = session
-        defer { if generation == session { answering.remove(question.id) } }
+        guard let active = authState.signedInSession, !text.isEmpty,
+              lists.contains(where: { $0.items?.contains(where: { $0.openQuestion?.id == question.id }) == true }),
+              answering.insert(question.id).inserted else { return false }
+        defer { if authState.isActiveSession(active.session) { answering.remove(question.id) } }
         do {
-            try await service.answer(questionID: question.id, text: text)
-            guard generation == session else { return false }
+            try await active.service.answer(questionID: question.id, text: text)
+            guard authState.isActiveSession(active.session) else { return false }
             await reload()
             return true
         } catch {
-            if generation == session { fail(error) }
+            if authState.isActiveSession(active.session) { fail(error, session: active.session) }
             return false
         }
     }
 
     /// Sends the item to the chosen agents in a new conversation and remembers it for the item.
     func blast(_ item: WantItem, in list: WantList, to agentIDs: [String]) async {
-        guard signedIn, !removedLists.contains(list.id), !sending else { return }
+        guard let active = authState.signedInSession, !removedLists.contains(list.id), !sending else { return }
         sendsInFlight += 1
         defer { sendsInFlight -= 1 }
-        let generation = session
         if entries[item.id] == nil { await loadEntries(item) }
-        guard generation == session, !removedLists.contains(list.id), let posted = entries[item.id] else { return }
+        guard authState.isActiveSession(active.session), !removedLists.contains(list.id), let posted = entries[item.id] else { return }
         let prompt = WantPrompt.ask(item: item, list: list, posted: posted)
         let action = RemoteAction.createConversation(text: prompt, agentIDs: agentIDs.compactMap(AgentControlSend.remoteID), attachmentIDs: [])
         let authorized: @MainActor () -> Bool = { !self.removedLists.contains(list.id) }
-        guard let result = await send(action, isAuthorized: authorized), generation == session, authorized() else { return }
+        guard let result = await send(action, session: active.session, isAuthorized: authorized),
+              authState.isActiveSession(active.session), authorized() else { return }
         update { $0.blasts[item.id] = .init(comparisonID: result.conversationID, agents: agentIDs) }
     }
 
@@ -373,10 +441,9 @@ import msgblastRemoteProtocol
 
     func openConversation(_ id: UUID) { app.coordinator?.open(id) }
 
-    private func send(_ action: RemoteAction, quietly: Bool = false, isAuthorized: @MainActor () -> Bool = { true }) async -> RemoteCommandResult? {
-        let generation = session
-        let result = await sends.send(RemoteCommand(action: action), client: "Wants") { self.signedIn && self.session == generation && isAuthorized() }
-        guard session == generation else { return nil }
+    private func send(_ action: RemoteAction, session: Int, quietly: Bool = false, isAuthorized: @MainActor () -> Bool = { true }) async -> RemoteCommandResult? {
+        let result = await sends.send(RemoteCommand(action: action), client: "Wants") { self.authState.isActiveSession(session) && isAuthorized() }
+        guard authState.isActiveSession(session) else { return nil }
         guard result.outcome != .rejected else {
             guard !quietly else { return result }
             let reasons = result.agentReasons.values.sorted()
@@ -388,26 +455,31 @@ import msgblastRemoteProtocol
 
     // MARK: Events
 
-    private func followAccess(_ client: WantMCPClient, generation: Int) async {
-        while !Task.isCancelled, session == generation {
-            let cursor = credential?.accessCursor ?? 0
+    private func followAccess(_ client: WantMCPClient, session: Int) async {
+        while !Task.isCancelled, let active = authState.activeSession(session) {
+            let cursor = active.credential.accessCursor ?? 0
             var delay: TimeInterval = 60
             do {
                 let page = try await client.accessEvents(after: cursor)
-                guard !Task.isCancelled, session == generation else { return }
-                guard var next = credential else { return }
-                next.apply(page)
-                for id in next.removedLists ?? [] { removeAccess(to: id) }
-                if next != credential {
-                    guard keychain.save(next) else { throw WantError.server("The list connection could not be saved.") }
-                    credential = next
-                    objectWillChange.send()
-                }
+                guard !Task.isCancelled else { return }
+                guard try applyAccessPage(page, session: session) else { return }
                 if page.next > cursor { delay = 0 }
             } catch WantError.unavailable(let seconds) { delay = max(seconds, delay) }
-            catch { if session == generation { fail(error) } }
+            catch { if authState.isActiveSession(session) { fail(error, session: session) } }
             try? await Task.sleep(for: .seconds(delay))
         }
+    }
+
+    private func applyAccessPage(_ page: WantAccessPage, session: Int) throws -> Bool {
+        guard let current = authState.activeSession(session) else { return false }
+        var next = current.credential
+        next.apply(page)
+        for id in next.removedLists ?? [] { removeAccess(to: id) }
+        if next != current.credential {
+            guard keychain.save(next) else { throw WantError.server("The list connection could not be saved.") }
+            setCredential(next, for: session)
+        }
+        return true
     }
 
     private func removeAccess(to id: String) {
@@ -423,44 +495,53 @@ import msgblastRemoteProtocol
 
     /// One round of `events/poll`. Returns the seconds until the next round.
     private func poll() async -> TimeInterval {
-        let session = self.session
+        guard let active = authState.signedInSession else { return 30 }
         let revision = forwardingRevision
+        let fetched: (pages: [WantEventPage], delay: TimeInterval, changed: Bool)
+        do {
+            fetched = try await pollPages(using: active)
+        } catch {
+            if authState.isActiveSession(active.session) { fail(error, session: active.session) }
+            return 60
+        }
+        guard authState.isActiveSession(active.session) else { return fetched.delay }
+        if fetched.changed, !(await reload()) { return 60 }
+        for page in fetched.pages {
+            guard authState.isActiveSession(active.session), await take(page, observedRevision: revision) else { return fetched.delay }
+        }
+        return fetched.delay
+    }
+
+    private func pollPages(
+        using active: (session: Int, credential: WantCredential, service: any WantService)
+    ) async throws -> (pages: [WantEventPage], delay: TimeInterval, changed: Bool) {
         var pages: [WantEventPage] = []
         var delay: TimeInterval = 30, changed = reloadPending
         var cursor = saved.cursors[Self.activity]
-        do {
-            for _ in 0..<10 {
-                let page = try await service.poll(Self.activity, cursor: cursor)
-                guard session == self.session else { return delay }
-                pages.append(page)
-                cursor = page.cursor
-                changed = changed || page.hasActivity
-                delay = max(page.nextPoll ?? delay, 5)
-                if !page.hasMore { break }
-            }
-        } catch {
-            if session == self.session { fail(error) }
-            return 60
+        for _ in 0..<10 {
+            let page = try await active.service.poll(Self.activity, cursor: cursor)
+            guard authState.isActiveSession(active.session) else { break }
+            pages.append(page)
+            cursor = page.cursor
+            changed = changed || page.hasActivity
+            delay = max(page.nextPoll ?? delay, 5)
+            if !page.hasMore { break }
         }
-        if changed, !(await reload()) { return 60 }
-        for page in pages {
-            guard session == self.session, await take(page, observedRevision: revision) else { return delay }
-        }
-        return delay
+        return (pages, delay, changed)
     }
 
     /// Saves the cursor before forwarding, so a crash mid-send never forwards the same event twice.
     func take(_ page: WantEventPage, observedRevision: Int? = nil) async -> Bool {
-        let session = self.session
+        guard let active = authState.signedInSession else { return false }
         let revision = observedRevision ?? forwardingRevision
         guard let cursor = page.cursor, saved.cursors[Self.activity] != cursor else { return page.events.isEmpty }
         guard update({ $0.cursors[Self.activity] = cursor }) else { reloadPending = true; return false }
         for event in page.events {
-            guard session == self.session else { return false }
+            guard authState.isActiveSession(active.session) else { return false }
             guard saved.forwardActivity, revision == forwardingRevision else { break }
-            await forward(event, session: session, revision: revision)
+            await forward(event, session: active.session, revision: revision)
         }
-        return session == self.session
+        return authState.isActiveSession(active.session)
     }
 
     func setForwarding(_ on: Bool, agents: [String]? = nil) {
@@ -482,18 +563,18 @@ import msgblastRemoteProtocol
                                                 defaults: saved.forwardAgents, sendable: Set(agents.map(\.id)))
         let remote = targets.compactMap(AgentControlSend.remoteID)
         let authorized: @MainActor () -> Bool = {
-            session == self.session && revision == self.forwardingRevision && self.saved.forwardActivity && !self.forwardingRevoked
+            self.authState.isActiveSession(session) && revision == self.forwardingRevision && self.saved.forwardActivity && !self.forwardingRevoked
                 && itemID.flatMap { self.saved.blasts[$0] } == asked
         }
         guard !remote.isEmpty, remote.count == targets.count, authorized() else { return }
         sendsInFlight += 1
         defer { sendsInFlight -= 1 }
         if let id = asked?.comparisonID, let comparison = app.comparison(id), comparison.endedAt == nil {
-            let result = await send(.sendShared(conversationID: id, text: text, agentIDs: remote, attachmentIDs: []), quietly: true, isAuthorized: authorized)
+            let result = await send(.sendShared(conversationID: id, text: text, agentIDs: remote, attachmentIDs: []), session: session, quietly: true, isAuthorized: authorized)
             guard let result, result.outcome == .rejected,
                   result.code == .unknownConversation || result.code == .conversationEnded, authorized() else { return }
         }
-        let result = await send(.createConversation(text: text, agentIDs: remote, attachmentIDs: []), quietly: true, isAuthorized: authorized)
+        let result = await send(.createConversation(text: text, agentIDs: remote, attachmentIDs: []), session: session, quietly: true, isAuthorized: authorized)
         guard authorized(), let itemID, let id = result?.conversationID, result?.outcome == .applied else { return }
         update { saved in
             if asked != nil { saved.blasts[itemID]?.comparisonID = id }
@@ -501,8 +582,9 @@ import msgblastRemoteProtocol
         }
     }
 
-    private func fail(_ error: Error) {
-        if case WantError.unauthorized = error, credential != nil {
+    private func fail(_ error: Error, session: Int? = nil) {
+        if let session, !authState.isActiveSession(session) { return }
+        if case WantError.unauthorized = error, session != nil {
             self.error = "Your Want MCP sign-in has expired. Sign in again."
             signOut()
         } else if !(error is CancellationError) {
@@ -522,6 +604,24 @@ import msgblastRemoteProtocol
             return true
         } catch { self.error = "msgblast could not save Wants settings."; return false }
     }
+
+    #if DEBUG
+    func debugSignIn(authorize: @escaping @MainActor (WantOAuthCallback) async throws -> WantCredential) async {
+        await runSignIn(authorize: authorize)
+    }
+
+    @discardableResult func debugInstallSession(credential: WantCredential, service: any WantService) -> Int {
+        let session = allocateSession()
+        authState = .signedIn(session: session, credential: credential, service: service)
+        return session
+    }
+
+    func debugPoll() async -> TimeInterval { await poll() }
+
+    func debugToken(for session: Int, refused: String? = nil) async throws -> String {
+        try await token(for: session, refused: refused)
+    }
+    #endif
 }
 
 /// The Want MCP credential in the data-protection Keychain, one per msgblast profile.
