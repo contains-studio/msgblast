@@ -53,9 +53,9 @@ setup wizard instead. See the official [getting-started guide](https://docs.open
 and [configure command reference](https://docs.openclaw.ai/cli/configure).
 This configures OpenClaw itself; returning to msgblast does not connect it.
 
-### Hermes: Messages comparison reports
+### Hermes: Comparison reports
 
-Hermes can summarize the replies in a Messages comparison. It has no msgblast
+Hermes can summarize the replies in any comparison across Messages, Mac apps, websites, CLIs, and bots. It has no msgblast
 chat pane. **Continue in Terminal** runs:
 
 ```sh
@@ -68,7 +68,7 @@ model, run `hermes model`. A messaging gateway is not required for msgblast
 reports. The official [Hermes quickstart](https://hermes-agent.nousresearch.com/docs/getting-started/quickstart/)
 explains the available setup modes and authentication choices.
 
-Return to msgblast and refresh local accounts. In a Messages comparison with
+Return to msgblast and refresh local accounts. In any comparison with
 received replies, open **Summarize**. Choose **Report options** from the ellipsis
 menu and select **Hermes** for your next **Generate report** or **Update report**.
 Summarize initially uses the last selected CLI or the first detected CLI;
@@ -84,7 +84,7 @@ Click **Summarize** in the top-right toolbar of a comparison window, a separate 
 
 The review prompt adapts to places/travel, products/services, technical troubleshooting, plans/decisions, research/explanations, creative feedback, or other topics in the same request. There is no separate classifier yet. It asks for a self-contained team synthesis for readers who have not read the chats, organized around the suggestions and their tradeoffs with participant attribution in numbered source footnotes. Supplied reviews and practical details remain conversation claims; the report does not fetch maps, reviews, or fresh facts. Missing details are labeled as unknown. Existing saved reports keep their original content until explicitly updated.
 
-The report includes every participant's available responses, reactions, confirmed follow-ups, and explicit thread replies within the same boundaries as the conversation columns. It is independent of the message-recipient selection. At least one reply or recipient reaction is required to generate a report; the response count includes both. The report is saved with the comparison, can be copied, and becomes visibly stale when the conversation changes. Clicking **Summarize** again focuses the existing report window and requests an update; clicking while a request is running only focuses the report. New replies never trigger automatic provider requests. Existing saved summaries remain readable until replaced by a report.
+The report includes every participant's available responses across Messages (including reactions, confirmed follow-ups, and explicit thread replies), Mac apps, websites, CLIs, and bots within the same boundaries as the conversation columns. Comparisons without Messages members do not require Messages history access. It is independent of the message-recipient selection. At least one reply or recipient reaction is required to generate a report; the response count includes both. The report is saved with the comparison, can be copied, and becomes visibly stale when any participant's conversation changes. Clicking **Summarize** again focuses the existing report window and requests an update; clicking while a request is running only focuses the report. New replies never trigger automatic provider requests. Existing saved summaries remain readable until replaced by a report.
 
 Supported CLIs: **Codex, Claude Code, Gemini CLI, Pi, and Hermes**. Detection checks the login shell's PATH and common installation directories; it does not install agents or inspect credential files. A desktop app alone may not include its CLI. CLI updates can change supported flags; launch, authentication, and output errors leave the previous summary intact.
 

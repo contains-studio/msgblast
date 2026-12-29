@@ -74,6 +74,12 @@ button:focus-visible { outline: 2px solid var(--color-ring-primary); outline-off
 .turn.in { background: var(--color-background-secondary); }
 .who { margin: 0 0 4px; color: var(--color-text-secondary); font-size: var(--font-text-sm-size); font-weight: var(--font-weight-medium); }
 .body { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.report { border: var(--border-width-regular) solid var(--color-border-primary); background: var(--color-background-secondary); border-radius: var(--border-radius-md); padding: 12px 14px; margin: 0 0 14px; }
+.report-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.report-title { margin: 0; font-size: var(--font-text-md-size); font-weight: var(--font-weight-semibold); }
+.report details { margin-top: 8px; }
+.report summary { cursor: pointer; color: var(--color-text-secondary); font-size: var(--font-text-sm-size); font-weight: var(--font-weight-medium); }
+.report-notes { margin: 6px 0 0; padding-left: 18px; color: var(--color-text-secondary); font-size: var(--font-text-sm-size); }
 @media (max-width: 600px) { .grid { grid-template-columns: minmax(0, 1fr); } }
 </style>
 </head>
@@ -169,12 +175,37 @@ button:focus-visible { outline: 2px solid var(--color-ring-primary); outline-off
   }
   // Agent names and event kinds are untrusted text, so look keys up only as own properties.
   function own(object, key) { return Object.prototype.hasOwnProperty.call(object, key); }
+  function renderReport(report) {
+    if (!report || !report.overview) return null;
+    var box = el("section", "report");
+    var head = el("div", "report-head");
+    head.appendChild(el("h2", "report-title", "Comparison report"));
+    var meta = [text(report.provider), report.created ? formatDate(report.created) : ""].filter(Boolean).join(" · ");
+    if (meta) head.appendChild(el("span", "meta", meta));
+    box.appendChild(head);
+    box.appendChild(el("p", "body", text(report.overview)));
+    var notes = Array.isArray(report.uncertainties) ? report.uncertainties.filter(Boolean) : [];
+    if (report.comparison || notes.length) {
+      var details = el("details");
+      details.appendChild(el("summary", "", "Findings and open questions"));
+      if (report.comparison) details.appendChild(el("p", "body", text(report.comparison)));
+      if (notes.length) {
+        var list = el("ul", "report-notes");
+        notes.forEach(function (note) { list.appendChild(el("li", "", text(note))); });
+        details.appendChild(list);
+      }
+      box.appendChild(details);
+    }
+    return box;
+  }
   function renderComparison(item) {
     setTitle(text(item.prompt || "Comparison"));
     showBack(true);
     var main = document.getElementById("main"), turns = Array.isArray(item.turns) ? item.turns : [];
     var order = [], byAgent = Object.create(null);
     clear(main);
+    var reportBox = renderReport(item.report);
+    if (reportBox) main.appendChild(reportBox);
     turns.forEach(function (turn) {
       var name = text(turn.agent || "Agent");
       if (!byAgent[name]) { byAgent[name] = []; order.push(name); }

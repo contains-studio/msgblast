@@ -6,6 +6,9 @@ final class AppModel {
     var state = AppState()
     var messages: [String: [Message]] = [:]
     var databaseAvailable = true
+    let webDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("msgblast-shutdown-fixture-\(UUID())")
+    lazy var webAgents = WebAgents(directory: webDirectory, fixture: true)
+    deinit { try? FileManager.default.removeItem(at: webDirectory) }
     func save() throws {}
     func persist() {}
     func comparison(_ id: UUID) -> Comparison? { state.comparisons.first { $0.id == id } }

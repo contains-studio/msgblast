@@ -21,7 +21,7 @@ Planning a weekend, researching a purchase, or testing an idea? Write your quest
 - **Saved comparisons and drafts.** Reopen a comparison from the sidebar, continue its conversations, or start a **New Blast** without losing an unsent prompt. Replies that arrive later stay attached to the original comparison.
 - **Simpler setup.** Review access, choose agents, and connect them. Setup remembers progress across permission restarts, and the same permission controls and App Agent setup are available in Settings.
 - **Your accounts.** Use the account signed in to each native app, add named website accounts for work and personal use, or enable Codex CLI and Claude Code separately.
-- **Rich Messages.** Send photos and files to Messages Agents and read attachment previews, link cards, and reactions. Generate a comparison report from their replies.
+- **Rich Messages.** Send photos and files to Messages Agents and read attachment previews, link cards, and reactions. Generate a comparison report across all agents in any comparison.
 - **Quick access and discovery.** Start a blast from the menu bar or a configurable keyboard shortcut. Find more assistants in Discover, and revisit changes from the sidebar’s **What’s New** panel.
 - **Feedback you control.** Review eligible crash summaries before choosing to send one privately to the msgblast team. Manage optional usage and app-health sharing in Settings.
 
@@ -67,7 +67,7 @@ CLI chats respect the installed CLI’s permissions, skills, tools, and connecto
 
 ### Comparison report agents
 
-**Codex, Claude Code, Gemini CLI, Pi, and Hermes** can generate reports from Messages comparisons. These are separate from chat agents: report generation restricts tools to analyzing the supplied replies. **Hermes** offers reports and Terminal setup, without a chat pane. **OpenClaw** currently offers a Terminal setup shortcut only, with no chat or report integration.
+**Codex, Claude Code, Gemini CLI, Pi, and Hermes** can generate reports from any comparison across Messages, Mac apps, websites, CLIs, and bots. These are separate from chat agents: report generation restricts tools to analyzing the supplied replies. **Hermes** offers reports and Terminal setup, without a chat pane. **OpenClaw** currently offers a Terminal setup shortcut only, with no chat or report integration.
 
 ## Get started
 
@@ -104,11 +104,11 @@ Production downloads are Developer ID signed and notarized. If macOS still block
 
 </details>
 
-## Messages comparisons and reports
+## Comparisons and reports
 
 Messages comparisons can stay in one window or use separate conversation windows with a floating shared composer. Choose the layout in **msgblast → Settings → Conversations**.
 
-Click **Summarize** in a Messages comparison to generate a **Comparison report** covering shared findings, complementary contributions, differences, and open questions. Reports use an installed, configured report agent and the available Messages replies and reactions. App, website, and CLI chat replies are not included; attachment contents are not sent to the report agent.
+Click **Summarize** in any comparison toolbar to generate a **Comparison report** covering shared findings, complementary contributions, differences, and open questions. Reports use an installed, configured report agent and synthesize the available replies across Messages (including reactions), Mac apps, websites, CLIs, and bots. Unsent drafts, contact addresses, unrelated conversations, and attachment contents or local paths are never sent to the report agent.
 
 Reports are saved with the comparison and update when you request it. See [comparison reports and local agents](docs/personal-agent-reports.md), including [OpenClaw and Hermes setup](docs/personal-agent-reports.md#openclaw-and-hermes-terminal-setup).
 

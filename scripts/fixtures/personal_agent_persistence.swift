@@ -11,6 +11,9 @@ final class AppModel {
     var state = AppState()
     var messages: [String: [Message]] = [:]
     var databaseAvailable = true
+    let webDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("msgblast-persistence-fixture-\(UUID())")
+    lazy var webAgents = WebAgents(directory: webDirectory, fixture: true)
+    deinit { try? FileManager.default.removeItem(at: webDirectory) }
     var failFinalSave = false
     var saveAttempts: [ComparisonSummary?] = []
     func save() throws {
@@ -110,11 +113,86 @@ struct PersistenceCheck {
         print("PASS: final save \(failFinalSave ? "failed" : "succeeded"), previous report \(previousReport ? "present" : "absent"); report, error and running state verified")
     }
     @MainActor
+    static func runWebOnlyWithoutDatabase() async throws {
+        let model = AppModel()
+        model.databaseAvailable = false
+        var comparison = Comparison(prompt: "Web-only synthesis", members: [])
+        comparison.setWebAgents([WebAgentID(provider: .chatgpt)])
+        let session = try checkUnwrap(model.webAgents.session(for: WebAgentID(provider: .chatgpt)), "Missing ChatGPT session")
+        session.updateState {
+            $0.localConversations[comparison.id.uuidString] = [
+                WebPageMessage(role: "user", text: comparison.prompt),
+                WebPageMessage(role: "assistant", text: "Web fixture insight")
+            ]
+        }
+        model.state.comparisons = [comparison]
+        let controller = PersonalAgentController(demo: false)
+        await controller.requestReport(comparison.id, model: model)
+        try await waitUntil { LocalPersonalAgent.response != nil }
+        let pending = LocalPersonalAgent.response
+        LocalPersonalAgent.response = nil
+        pending?.resume(returning: #"{"overview":"Web-only overview.","comparison":"**Shared findings**\n- Web fixture insight. [1]","uncertainties":[]}"#)
+        try await waitUntil { controller.running.isEmpty }
+        try check(controller.errors[comparison.id] == nil, "Web-only report must not require Messages database")
+        try check(model.state.comparisons[0].summary?.responseCount == 1, "Web-only report must count web replies")
+        print("PASS: web-only comparison summarizes without Messages database")
+    }
+    @MainActor
+    static func runEndedAndPendingNativeChecks() async throws {
+        let model = AppModel()
+        let controller = PersonalAgentController(demo: false)
+        let webID = WebAgentID(provider: .chatgpt)
+        var ended = Comparison(prompt: "Frozen ended comparison", members: [])
+        ended.setWebAgents([webID])
+        ended.endedAt = Date()
+        ended.endedWebHistory = [webID.id: []]
+        let webSession = try checkUnwrap(model.webAgents.session(for: webID), "Missing ChatGPT session")
+        var waiting = WebSendAttempt(text: ended.prompt, status: .waiting)
+        waiting.comparisonID = ended.id
+        webSession.updateState { $0.attempts.insert(waiting, at: 0) }
+        model.state.comparisons = [ended]
+        let endedFirst = try controller.input(for: ended.id, model: model)
+        try check(endedFirst.participants.first?.status == "No response", "Ended comparison without reply must freeze status as No response")
+        var later = WebSendAttempt(text: "Later attempt", status: .uncertain)
+        later.comparisonID = ended.id
+        webSession.updateState { $0.attempts.insert(later, at: 0) }
+        let endedSecond = try controller.input(for: ended.id, model: model)
+        try check(endedFirst.fingerprint == endedSecond.fingerprint, "Ended comparison fingerprint must not drift on live session attempt changes")
+
+        let appID = WebAgentID(provider: .chatgptApp)
+        var active = Comparison(prompt: "Active native comparison", members: [])
+        active.setWebAgents([appID])
+        let appSession = try checkUnwrap(model.webAgents.session(for: appID), "Missing ChatGPT app session")
+        var older = WebSendAttempt(text: "Older turn", status: .waiting)
+        older.comparisonID = active.id
+        var pending = WebSendAttempt(text: "Pending native follow-up", status: .uncertain)
+        pending.comparisonID = active.id
+        appSession.updateState {
+            $0.localConversations[active.id.uuidString] = [WebPageMessage(role: "assistant", text: "First reply")]
+            $0.attempts = [pending, older]
+        }
+        model.state.comparisons.append(active)
+        let activeSnapshot = try controller.input(for: active.id, model: model)
+        try check(activeSnapshot.prompt.contains("Pending native follow-up"), "Active native comparison must include visible pendingNativeAttempt turn")
+        var notSent = WebSendAttempt(text: "UNSENT_NATIVE_TURN", status: .notSent)
+        notSent.comparisonID = active.id
+        appSession.updateState { $0.attempts.insert(notSent, at: 0) }
+        let afterNotSent = try controller.input(for: active.id, model: model)
+        try check(!afterNotSent.prompt.contains("UNSENT_NATIVE_TURN"), "Not-sent native attempts must not be appended as sent user turns")
+        print("PASS: ended web status freezes and pending native turns are included")
+    }
+    private static func checkUnwrap<T>(_ value: T?, _ message: String) throws -> T {
+        guard let value else { throw Failure.assertion(message) }
+        return value
+    }
+    @MainActor
     static func main() async {
         do {
             try await run(previousReport: true, failFinalSave: true)
             try await run(previousReport: false, failFinalSave: true)
             try await run(previousReport: true, failFinalSave: false)
+            try await runWebOnlyWithoutDatabase()
+            try await runEndedAndPendingNativeChecks()
         } catch {
             print("FAIL: \(error)")
             exit(1)

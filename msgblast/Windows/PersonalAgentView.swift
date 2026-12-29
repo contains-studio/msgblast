@@ -4,12 +4,24 @@ import msgblastCore
 struct ComparisonReportView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var agent: PersonalAgentController
+    @ObservedObject private var web: WebAgents
     let comparisonID: UUID
     @State private var snapshot: ComparisonSummaryInput?
     @State private var formattedComparison = AttributedString()
     @State private var showingOptions = false
 
+    init(model: AppModel, agent: PersonalAgentController, comparisonID: UUID) {
+        self.model = model
+        self.agent = agent
+        self.web = model.webAgents
+        self.comparisonID = comparisonID
+    }
+
     private var selected: PersonalAgentProvider? { agent.selectedProvider(model: model) }
+    private var needsMessagesDatabase: Bool {
+        guard let comparison = model.comparison(comparisonID) else { return !model.databaseAvailable }
+        return agent.requiresMessagesDatabase(for: comparison) && !model.databaseAvailable
+    }
     private func refreshSnapshot() { snapshot = try? agent.input(for: comparisonID, model: model) }
 
     var body: some View {
@@ -37,7 +49,7 @@ struct ComparisonReportView: View {
                     Button(summary?.report == nil ? "Generate report" : "Update report") {
                         if let selected { agent.summarize(comparisonID, provider: selected, model: model) }
                     }.buttonStyle(.borderedProminent)
-                        .disabled(agent.discovering || (snapshot?.responseCount ?? 0) == 0 || !model.databaseAvailable || !agent.installed.contains(where: { $0.provider == selected }))
+                        .disabled(agent.discovering || (snapshot?.responseCount ?? 0) == 0 || needsMessagesDatabase || !agent.installed.contains(where: { $0.provider == selected }))
                 }
                 Menu {
                     Button("Copy report") {
@@ -114,6 +126,10 @@ struct ComparisonReportView: View {
         }
         .onChange(of: model.comparison(comparisonID)?.members.map { model.messages[$0.chat.id] ?? [] }) { refreshSnapshot() }
         .onChange(of: model.state.comparisons.flatMap(\.members)) { refreshSnapshot() }
+        .onReceive(web.objectWillChange) { _ in
+            Task { @MainActor in refreshSnapshot() }
+        }
+        .onChange(of: model.comparison(comparisonID)?.endedAt) { refreshSnapshot() }
     }
 
     private func reportOptions(running: Bool) -> some View {

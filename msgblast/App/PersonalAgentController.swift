@@ -109,16 +109,29 @@ final class PersonalAgentController: ObservableObject {
         if let provider = selectedProvider(model: model) { summarize(id, provider: provider, model: model) }
     }
 
+    func requiresMessagesDatabase(for comparison: Comparison) -> Bool {
+        !comparison.members.isEmpty
+    }
+
     func input(for id: UUID, model: AppModel) throws -> ComparisonSummaryInput {
         guard let comparison = model.comparison(id) else { throw AppFailure.blocked("This comparison is no longer available.") }
-        return try ComparisonSummaryInput(comparison: comparison, comparisons: model.state.comparisons, messages: model.messages)
+        let webParticipants = Self.webParticipants(for: comparison, webAgents: model.webAgents)
+        return try ComparisonSummaryInput(
+            comparison: comparison,
+            comparisons: model.state.comparisons,
+            messages: model.messages,
+            webParticipants: webParticipants
+        )
     }
 
     func summarize(_ id: UUID, provider: PersonalAgentProvider, model: AppModel) {
         guard !shuttingDown, !running.contains(id) else { return }
         errors[id] = nil
         do {
-            guard model.databaseAvailable else { throw AppFailure.blocked("Refresh Messages history before summarizing this comparison.") }
+            guard let comparison = model.comparison(id) else { throw AppFailure.blocked("This comparison is no longer available.") }
+            if requiresMessagesDatabase(for: comparison), !model.databaseAvailable {
+                throw AppFailure.blocked("Refresh Messages history before summarizing this comparison.")
+            }
             let snapshot = try input(for: id, model: model)
             guard snapshot.responseCount > 0 else { throw AppFailure.blocked("Waiting for the first response. You can summarize as soon as a participant replies.") }
             guard provider.unavailabilityReason == nil else { throw PersonalAgentError.unsupportedProvider(provider) }
@@ -129,25 +142,9 @@ final class PersonalAgentController: ObservableObject {
                 guard let self, let model else { return }
                 defer { self.tasks[id] = nil }
                 do {
-                    let report: ComparisonReport
-                    if self.demo {
-                        try await Task.sleep(for: .seconds(1))
-                        let sources = "[1] Demo fixture: synthetic comparison criteria.\n[2] Demo fixture: synthetic trial proposal.\n[3] Demo fixture: synthetic context-gap analysis."
-                        report = ComparisonReport(
-                            overview: "The conversations examine how to compare approaches using clear goals, consistent criteria, and practical evidence. This is a simulated team synthesis.",
-                            comparison: "**Context**\nThis is a simulated comparison of approaches. The goal and success criteria still need to be confirmed.\n\n**Shared findings**\n- Clarity, cost, and reversibility are proposed comparison criteria. [1]\n\n**Complementary approach**\n- A small trial is proposed as a way to gather practical evidence against consistent criteria. [2]\n\n**Context gaps**\n- The desired outcome and unclear assumptions are identified as context gaps. [3]\n\n**Tradeoffs**\nDefining criteria makes the decision easier to explain; a trial adds practical evidence but takes effort. Clarifying the goal can change which approach fits.\n\n**Sources**\n\(sources)",
-                            uncertainties: ["Which outcome matters most to you: clarity, cost, or reversibility?", "Simulated demo report. No installed agent was contacted."])
-                    } else {
-                        let response = try await LocalPersonalAgent.summarize(snapshot, using: agent)
-                        guard let parsed = ComparisonReport(response: response) else { throw PersonalAgentError.invalidResponse(provider.name) }
-                        report = parsed
-                    }
+                    let report = try await self.generateReport(snapshot: snapshot, provider: provider, agent: agent)
                     try Task.checkCancellation()
-                    guard let index = model.index(id) else { return }
-                    let previous = model.state.comparisons[index].summary
-                    model.state.comparisons[index].summary = ComparisonSummary(provider: self.demo ? "Demo analyst (simulated)" : provider.name, report: report, input: snapshot)
-                    do { try model.save() }
-                    catch { model.state.comparisons[index].summary = previous; throw error }
+                    try self.saveReport(report, id: id, provider: provider, snapshot: snapshot, model: model)
                 } catch is CancellationError {
                     self.errors[id] = "Report cancelled."
                 } catch {
@@ -155,6 +152,88 @@ final class PersonalAgentController: ObservableObject {
                 }
             }
         } catch { errors[id] = error.localizedDescription }
+    }
+
+    private func generateReport(
+        snapshot: ComparisonSummaryInput,
+        provider: PersonalAgentProvider,
+        agent: InstalledPersonalAgent
+    ) async throws -> ComparisonReport {
+        if demo {
+            try await Task.sleep(for: .seconds(1))
+            return Self.demoReport(for: snapshot)
+        }
+        let response = try await LocalPersonalAgent.summarize(snapshot, using: agent)
+        guard let parsed = ComparisonReport(response: response) else { throw PersonalAgentError.invalidResponse(provider.name) }
+        return parsed
+    }
+
+    private func saveReport(
+        _ report: ComparisonReport,
+        id: UUID,
+        provider: PersonalAgentProvider,
+        snapshot: ComparisonSummaryInput,
+        model: AppModel
+    ) throws {
+        guard let index = model.index(id) else { return }
+        let previous = model.state.comparisons[index].summary
+        let name = demo ? "Demo analyst (simulated)" : provider.name
+        model.state.comparisons[index].summary = ComparisonSummary(provider: name, report: report, input: snapshot)
+        do { try model.save() }
+        catch { model.state.comparisons[index].summary = previous; throw error }
+    }
+
+    private static func webParticipants(for comparison: Comparison, webAgents: WebAgents) -> [ComparisonWebParticipant] {
+        comparison.resolvedWebAgentIDs.map { agentID in
+            let session = webAgents.session(for: agentID)
+            let name = session?.name ?? webAgents.name(for: agentID)
+            let messages = webMessages(for: comparison, agentID: agentID, session: session)
+            let status = webStatus(for: comparison, session: session, messages: messages)
+            return ComparisonWebParticipant(agentID: agentID, name: name, status: status, messages: messages)
+        }
+    }
+
+    private static func webMessages(for comparison: Comparison, agentID: WebAgentID, session: WebAgentSession?) -> [WebPageMessage] {
+        if comparison.endedAt != nil { return comparison.endedWebHistory?[agentID.id] ?? [] }
+        guard let session else { return [] }
+        var messages = session.messagesForComparison(comparison.id)
+        if session.provider.usesNativeConversation,
+           let attempt = session.state.attempts.first(where: { $0.comparisonID == comparison.id }),
+           [.preparing, .attempting, .waiting, .uncertain].contains(attempt.status),
+           !messages.contains(where: { $0.id == (attempt.messageID ?? attempt.id.uuidString) }) {
+            messages.append(WebPageMessage(id: attempt.id.uuidString, role: "user", text: attempt.text))
+        }
+        return messages
+    }
+
+    private static func webStatus(for comparison: Comparison, session: WebAgentSession?, messages: [WebPageMessage]) -> String {
+        let hasReply = messages.contains { $0.role != "user" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if hasReply { return "Responded" }
+        if comparison.endedAt != nil { return "No response" }
+        guard let latest = session?.state.attempts.first(where: { $0.comparisonID == comparison.id }) else {
+            return "No response yet"
+        }
+        switch latest.status {
+        case .preparing, .attempting, .waiting: return "Waiting for reply"
+        case .uncertain: return "Submission unconfirmed"
+        case .notSent: return "Not sent"
+        case .observed, .dismissed: return "No response yet"
+        }
+    }
+
+    private static func demoReport(for snapshot: ComparisonSummaryInput) -> ComparisonReport {
+        let names = snapshot.participants.filter { $0.replyCount > 0 }.map(\.name)
+        let sourceList: String
+        if names.count >= 3 {
+            sourceList = "[1] Demo fixture (\(names[0])): synthetic comparison criteria.\n[2] Demo fixture (\(names[1])): synthetic trial proposal.\n[3] Demo fixture (\(names[2])): synthetic context-gap analysis."
+        } else {
+            sourceList = "[1] Demo fixture: synthetic comparison criteria.\n[2] Demo fixture: synthetic trial proposal.\n[3] Demo fixture: synthetic context-gap analysis."
+        }
+        let coverageNote = names.isEmpty ? "" : " Synthesized across \(names.joined(separator: ", "))."
+        return ComparisonReport(
+            overview: "The conversations examine how to compare approaches using clear goals, consistent criteria, and practical evidence. This is a simulated team synthesis.\(coverageNote)",
+            comparison: "**Context**\nThis is a simulated comparison of approaches. The goal and success criteria still need to be confirmed.\n\n**Shared findings**\n- Clarity, cost, and reversibility are proposed comparison criteria. [1]\n\n**Complementary approach**\n- A small trial is proposed as a way to gather practical evidence against consistent criteria. [2]\n\n**Context gaps**\n- The desired outcome and unclear assumptions are identified as context gaps. [3]\n\n**Tradeoffs**\nDefining criteria makes the decision easier to explain; a trial adds practical evidence but takes effort. Clarifying the goal can change which approach fits.\n\n**Sources**\n\(sourceList)",
+            uncertainties: ["Which outcome matters most to you: clarity, cost, or reversibility?", "Simulated demo report. No installed agent was contacted."])
     }
 
     func cancel(_ id: UUID) { tasks[id]?.cancel() }
