@@ -729,12 +729,12 @@ struct RecipientPills: View {
                     Button {
                         model.coordinator?.prepareJoiningWebAgent(comparison.id)
                         if joined { return }
-                        model.webBroadcastBusy = true
+                        guard let lease = model.beginDirectSend() else { return }
                         model.webAgents.select(session, selected: true)
                         session.connect()
                         Task { @MainActor in
+                            defer { model.finishDirectSend(lease) }
                             _ = await model.joinWebAgent(session, comparisonID: comparison.id)
-                            model.webBroadcastBusy = false
                         }
                     } label: {
                         Label(session.name, systemImage: joined ? "bubble.left" : "plus.circle").font(.system(size: 13, weight: .medium))

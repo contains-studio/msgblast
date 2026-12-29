@@ -136,8 +136,8 @@ final class AppRemoteHost: RemoteCommandHost {
         if let offer = plan.offerID, plan.conversationID.flatMap(session.actionsForComparison).map({ $0.offerID == offer && $0.labels.contains(plan.text) }) != true {
             return .rejected(.invalidCommand, "\(session.name) no longer offers that choice", conversationID: plan.conversationID)
         }
-        model.webBroadcastBusy = true
-        let (id, attempt) = await model.sendDirect(plan.text, to: session, existingID: plan.conversationID, interactive: false, action: plan.offerID)
+        guard let lease = model.beginDirectSend() else { return Self.macBusy }
+        let (id, attempt) = await model.sendDirect(plan.text, to: session, existingID: plan.conversationID, interactive: false, lease: lease, action: plan.offerID)
         guard let attempt else { return .rejected(.failed, "Not sent", conversationID: id) }
         if plan.isAction, attempt.status == .notSent {
             return .rejected(.invalidCommand, attempt.detail ?? "The choice is no longer available.", conversationID: id)
@@ -167,8 +167,8 @@ final class AppRemoteHost: RemoteCommandHost {
     /// submitted yet; wait (no new navigation) for the sessions to report ready, then make
     /// the single send. This is not a retry: the first pass submitted nothing.
     private func sharedSendWaitingForReadiness(_ request: SharedSendRequest, followUpsBefore: Int?) async -> RemoteHostResult {
-        guard let broadcast = model.beginSharedSend(request) else { return Self.macBusy }
-        let first = await model.sendShared(request, broadcast: broadcast)
+        guard let lease = model.beginSharedSend(request) else { return Self.macBusy }
+        let first = await model.sendShared(request, lease: lease)
         guard case .notPrepared = first else { return sharedOutcome(first, sessions: request.sessions, followUpsBefore: followUpsBefore) }
         // Keep the Mac's own composer blocked while waiting, as during any send.
         guard let second = model.beginSharedSend(request) else { return Self.macBusy }
@@ -177,7 +177,7 @@ final class AppRemoteHost: RemoteCommandHost {
             model.finishSharedWebBroadcast(second)
             return .rejected(.notReady, "Not every agent was ready", reasons: waiting)
         }
-        let outcome = await model.sendShared(request, broadcast: second)
+        let outcome = await model.sendShared(request, lease: second)
         if case .notPrepared = outcome {
             return .rejected(.notReady, "Not every agent was ready", reasons: currentReasons(request.sessions))
         }

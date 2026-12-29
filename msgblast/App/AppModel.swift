@@ -63,42 +63,42 @@ final class AppModel: ObservableObject {
         }
     }
     @Published var busy = false
-    @Published var webBroadcastBusy = false
+    @Published private(set) var webBroadcastBusy = false
     private(set) var sharedDraftRevision = SharedDraftRevision()
     @Published private(set) var webBroadcastReplyGate = BroadcastReplyGate()
     private var deferredWorkspacePreparation: UUID?
     var webBroadcastInputsFinished: Bool { webBroadcastReplyGate.inputsFinished }
     var independentNativeReplies: Int { webBroadcastReplyGate.independentReplies }
 
-    func beginSharedWebBroadcast(nativeOnly: Bool = false, comparisonID: UUID? = nil) -> UUID? {
-        guard !webBroadcastBusy || webBroadcastReplyGate.canBrowseWhileWaiting,
-              let id = webBroadcastReplyGate.beginBroadcast(nativeOnly: nativeOnly, comparisonID: comparisonID) else { return nil }
+    func beginSharedWebBroadcast(nativeOnly: Bool = false, comparisonID: UUID? = nil) -> SharedBroadcastLease? {
+        guard let lease = webBroadcastReplyGate.beginBroadcast(nativeOnly: nativeOnly, comparisonID: comparisonID) else { return nil }
         webBroadcastBusy = true
-        return id
+        return lease
     }
-    func bindSharedWebBroadcast(_ id: UUID, to comparisonID: UUID) -> Bool {
-        webBroadcastReplyGate.bindComparison(comparisonID, to: id)
+    func bindSharedWebBroadcast(_ lease: SharedBroadcastLease, to comparisonID: UUID) -> Bool {
+        webBroadcastReplyGate.bindComparison(comparisonID, to: lease)
     }
-    func finishSharedWebInputs(_ id: UUID) {
-        guard webBroadcastBusy else { return }
-        webBroadcastReplyGate.finishInputs(id)
+    func finishSharedWebInputs(_ lease: SharedBroadcastLease) {
+        webBroadcastReplyGate.finishInputs(lease)
     }
-    func confirmSharedWebSubmission(_ id: UUID) {
-        guard webBroadcastBusy else { return }
-        webBroadcastReplyGate.confirmSubmission(id)
+    func confirmSharedWebSubmission(_ lease: SharedBroadcastLease) {
+        webBroadcastReplyGate.confirmSubmission(lease)
     }
-    func finishSharedWebBroadcast(_ id: UUID) {
-        webBroadcastReplyGate.finishBroadcast(id)
-        if !webBroadcastReplyGate.busy { finishWebBroadcastOwnership() }
+    func finishSharedWebBroadcast(_ lease: SharedBroadcastLease) {
+        guard webBroadcastReplyGate.finishBroadcast(lease), !webBroadcastReplyGate.busy else { return }
+        finishWebBroadcastOwnership()
     }
-    func beginIndependentNativeReply() -> Bool {
-        guard webBroadcastBusy else { return false }
-        return webBroadcastReplyGate.beginIndependentReply()
+    func beginDirectSend(independent: Bool = false) -> DirectSendLease? {
+        guard let lease = webBroadcastReplyGate.beginDirectSend(independent: independent) else { return nil }
+        webBroadcastBusy = true
+        return lease
     }
-    func finishIndependentNativeReply() {
-        guard independentNativeReplies > 0 else { return }
-        webBroadcastReplyGate.finishIndependentReply()
-        if !webBroadcastReplyGate.busy { finishWebBroadcastOwnership() }
+    func finishDirectSend(_ lease: DirectSendLease) {
+        guard webBroadcastReplyGate.finishDirectSend(lease), !webBroadcastReplyGate.busy else { return }
+        switch lease.kind {
+        case .exclusive: webBroadcastBusy = false
+        case .independentReply: finishWebBroadcastOwnership()
+        }
     }
     private func finishWebBroadcastOwnership() {
         webBroadcastBusy = false

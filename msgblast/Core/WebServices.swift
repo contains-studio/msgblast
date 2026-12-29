@@ -402,57 +402,157 @@ public final class BroadcastSubmissionBarrier {
     }
 }
 
-/// Keep the workspace owned until both the shared broadcast and any private
-/// reply started during it have completed.
+/// Typed token proving the caller acquired a shared-broadcast send slot from
+/// `BroadcastReplyGate`. Cannot be constructed outside `BroadcastReplyGate`.
+public struct SharedBroadcastLease: Hashable, Sendable {
+    public let id: UUID
+    fileprivate init(id: UUID) { self.id = id }
+}
+
+/// Typed token proving the caller acquired a direct-send slot from
+/// `BroadcastReplyGate` — either exclusively while idle or as an independent
+/// native reply once an active shared broadcast has handed off its inputs.
+public struct DirectSendLease: Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        case exclusive
+        case independentReply
+    }
+
+    public let id: UUID
+    public let kind: Kind
+    fileprivate init(id: UUID, kind: Kind) { self.id = id; self.kind = kind }
+}
+
+/// Keep the workspace owned until every active shared broadcast and any direct
+/// send or independent private reply has completed.
 public struct BroadcastReplyGate: Sendable {
+    public enum Phase: Equatable, Sendable {
+        case inputting(confirmed: Bool)
+        case waitingForReplies(confirmed: Bool)
+
+        public var inputsFinished: Bool {
+            if case .waitingForReplies = self { return true }
+            return false
+        }
+
+        public var isConfirmed: Bool {
+            switch self {
+            case .inputting(let confirmed), .waitingForReplies(let confirmed): confirmed
+            }
+        }
+
+        public var canBrowseWhileWaiting: Bool {
+            self == .waitingForReplies(confirmed: true)
+        }
+    }
+
     private struct Broadcast: Sendable {
         let nativeOnly: Bool
         var comparisonID: UUID?
-        var inputsFinished = false
-        var confirmedSubmission = false
-    }
-    private var broadcasts: [UUID: Broadcast] = [:]
-    public var broadcastActive: Bool { !broadcasts.isEmpty }
-    public var inputsFinished: Bool { broadcastActive && broadcasts.values.allSatisfy(\.inputsFinished) }
-    public private(set) var independentReplies = 0
-    public var busy: Bool { broadcastActive || independentReplies > 0 }
-    public var canBrowseWhileWaiting: Bool {
-        broadcastActive && independentReplies == 0 && broadcasts.values.allSatisfy {
-            $0.nativeOnly && $0.inputsFinished && $0.confirmedSubmission
+        var phase: Phase = .inputting(confirmed: false)
+
+        mutating func confirmSubmission() {
+            switch phase {
+            case .inputting: phase = .inputting(confirmed: true)
+            case .waitingForReplies: phase = .waitingForReplies(confirmed: true)
+            }
+        }
+
+        mutating func finishInputs() {
+            if case .inputting(let confirmed) = phase {
+                phase = .waitingForReplies(confirmed: confirmed)
+            }
         }
     }
+
+    private var broadcasts: [UUID: Broadcast] = [:]
+    private var exclusiveDirectSend: UUID?
+    private var independentReply: UUID?
+
+    public var broadcastActive: Bool { !broadcasts.isEmpty }
+    public var inputsFinished: Bool { broadcastActive && broadcasts.values.allSatisfy(\.phase.inputsFinished) }
+    public var independentReplies: Int { independentReply == nil ? 0 : 1 }
+    public var hasExclusiveDirectSend: Bool { exclusiveDirectSend != nil }
+    public var busy: Bool { broadcastActive || independentReply != nil || exclusiveDirectSend != nil }
+    public var canBrowseWhileWaiting: Bool {
+        broadcastActive && independentReply == nil && exclusiveDirectSend == nil && broadcasts.values.allSatisfy {
+            $0.nativeOnly && $0.phase.canBrowseWhileWaiting
+        }
+    }
+
     public init() {}
+
+    public func phase(for lease: SharedBroadcastLease) -> Phase? {
+        broadcasts[lease.id]?.phase
+    }
+
+    public func isActive(_ lease: SharedBroadcastLease) -> Bool {
+        broadcasts[lease.id] != nil
+    }
+
+    public func isActive(_ lease: DirectSendLease) -> Bool {
+        switch lease.kind {
+        case .exclusive: exclusiveDirectSend == lease.id
+        case .independentReply: independentReply == lease.id
+        }
+    }
+
     public func canBeginBroadcast(in comparisonID: UUID?) -> Bool {
         !busy || (canBrowseWhileWaiting && !broadcasts.values.contains { $0.comparisonID == comparisonID })
     }
-    public mutating func beginBroadcast(nativeOnly: Bool = false, comparisonID: UUID? = nil) -> UUID? {
+
+    public mutating func beginBroadcast(nativeOnly: Bool = false, comparisonID: UUID? = nil) -> SharedBroadcastLease? {
         guard canBeginBroadcast(in: comparisonID) else { return nil }
-        let id = UUID()
-        broadcasts[id] = Broadcast(nativeOnly: nativeOnly, comparisonID: comparisonID)
-        return id
+        let lease = SharedBroadcastLease(id: UUID())
+        broadcasts[lease.id] = Broadcast(nativeOnly: nativeOnly, comparisonID: comparisonID)
+        return lease
     }
-    public mutating func bindComparison(_ comparisonID: UUID, to id: UUID) -> Bool {
-        guard let current = broadcasts[id], current.comparisonID == nil || current.comparisonID == comparisonID,
-              !broadcasts.contains(where: { $0.key != id && $0.value.comparisonID == comparisonID }) else { return false }
-        broadcasts[id]?.comparisonID = comparisonID
+
+    public mutating func bindComparison(_ comparisonID: UUID, to lease: SharedBroadcastLease) -> Bool {
+        guard let current = broadcasts[lease.id], current.comparisonID == nil || current.comparisonID == comparisonID,
+              !broadcasts.contains(where: { $0.key != lease.id && $0.value.comparisonID == comparisonID }) else { return false }
+        broadcasts[lease.id]?.comparisonID = comparisonID
         return true
     }
-    public mutating func confirmSubmission(_ id: UUID) {
-        broadcasts[id]?.confirmedSubmission = true
+
+    public mutating func confirmSubmission(_ lease: SharedBroadcastLease) {
+        broadcasts[lease.id]?.confirmSubmission()
     }
-    public mutating func finishInputs(_ id: UUID) {
-        broadcasts[id]?.inputsFinished = true
+
+    public mutating func finishInputs(_ lease: SharedBroadcastLease) {
+        broadcasts[lease.id]?.finishInputs()
     }
-    public mutating func beginIndependentReply() -> Bool {
-        guard broadcastActive, inputsFinished, independentReplies == 0 else { return false }
-        independentReplies += 1
-        return true
+
+    public mutating func beginDirectSend(independent: Bool = false) -> DirectSendLease? {
+        if independent {
+            guard broadcastActive, inputsFinished, independentReply == nil, exclusiveDirectSend == nil else { return nil }
+            let lease = DirectSendLease(id: UUID(), kind: .independentReply)
+            independentReply = lease.id
+            return lease
+        }
+        guard !busy else { return nil }
+        let lease = DirectSendLease(id: UUID(), kind: .exclusive)
+        exclusiveDirectSend = lease.id
+        return lease
     }
-    public mutating func finishIndependentReply() {
-        if independentReplies > 0 { independentReplies -= 1 }
+
+    @discardableResult
+    public mutating func finishDirectSend(_ lease: DirectSendLease) -> Bool {
+        switch lease.kind {
+        case .exclusive:
+            guard exclusiveDirectSend == lease.id else { return false }
+            exclusiveDirectSend = nil
+            return true
+        case .independentReply:
+            guard independentReply == lease.id else { return false }
+            independentReply = nil
+            return true
+        }
     }
-    public mutating func finishBroadcast(_ id: UUID) {
-        broadcasts.removeValue(forKey: id)
+
+    @discardableResult
+    public mutating func finishBroadcast(_ lease: SharedBroadcastLease) -> Bool {
+        broadcasts.removeValue(forKey: lease.id) != nil
     }
 }
 

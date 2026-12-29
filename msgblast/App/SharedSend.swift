@@ -52,50 +52,58 @@ private enum SharedSendPreparationStep {
 
 extension AppModel {
     /// Takes the shared-send slot synchronously, so a second click or remote command
-    /// cannot begin another send. Pass the token to `sendShared`, which releases it.
-    func beginSharedSend(_ request: SharedSendRequest) -> UUID? {
+    /// cannot begin another send. Pass the lease to `sendShared`, which releases it.
+    func beginSharedSend(_ request: SharedSendRequest) -> SharedBroadcastLease? {
         beginSharedWebBroadcast(nativeOnly: request.nativeOnly, comparisonID: request.existingID)
     }
 
     /// The shared send orchestration used by the composer (`AgentsWorkspaceView`) and the
-    /// remote command executor. `broadcast` comes from `beginSharedSend`; this method
-    /// finishes it. Mac apps that cannot be prepared are recorded as not sent while ready
+    /// remote command executor. `lease` comes from `beginSharedSend`; this method
+    /// releases it. Mac apps that cannot be prepared are recorded as not sent while ready
     /// agents and Messages go ahead.
-    func sendShared(_ request: SharedSendRequest, broadcast: UUID) async -> SharedSendOutcome {
-        defer { finishSharedWebBroadcast(broadcast) }
+    func sendShared(_ request: SharedSendRequest, lease: SharedBroadcastLease) async -> SharedSendOutcome {
+        guard webBroadcastReplyGate.isActive(lease) else { return .stopped }
+        defer { finishSharedWebBroadcast(lease) }
         let sessions = request.sessions, recipients = request.recipients, existingID = request.existingID
         let trimmed = request.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let needsSignIn = await webAgents.signInRequired(for: sessions)
         if !needsSignIn.isEmpty { return .signInRequired(needsSignIn) }
         // New comparisons and already-joined native apps can prepare one
         // recipient at a time while Messages submits independently.
-        let nativeOnly = request.nativeOnly
-        let progressiveNative = nativeOnly &&
-            (existingID.map { id in sessions.allSatisfy { comparison(id)?.resolvedWebAgentIDs.contains($0.id) == true } } ?? true)
+        let progressiveNative = canPrepareNativeProgressively(request)
         let prepared: SharedSendPreparation
         switch await prepareSharedRecipients(request, trimmed: trimmed, progressiveNative: progressiveNative) {
         case .ready(let preparation): prepared = preparation
         case .finished(let outcome): return outcome
         }
         let comparisonID = prepared.comparisonID
-        guard bindSharedSend(broadcast, comparisonID: comparisonID, sessions: sessions) else { return .stopped }
+        guard bindSharedSend(lease, comparisonID: comparisonID, sessions: sessions) else { return .stopped }
         var planned: [WebAgentID: UUID] = [:]
         if progressiveNative {
             guard let plannedAttempts = planNativePreparations(sessions, trimmed: trimmed, comparisonID: comparisonID) else { return .stopped }
             planned = plannedAttempts
         }
-        let allRecipients = comparison(comparisonID).map { comparison in
-            Set(comparison.resolvedWebAgentIDs) == Set(sessions.map(\.id)) && Set(comparison.members.map(\.id)) == recipients
-        } ?? false
+        let allRecipients = targetsAllComparisonRecipients(comparisonID, sessions: sessions, recipients: recipients)
         let followUpID = UUID()
         let telemetryStarted = Date()
-        let result = await broadcastShared(request, broadcast: broadcast, comparisonID: comparisonID, progressiveNative: progressiveNative,
+        let result = await broadcastShared(request, lease: lease, comparisonID: comparisonID, progressiveNative: progressiveNative,
                                            prepared: prepared, plannedAttempts: planned, followUpID: followUpID)
         // Every agent asked to send gets a result; one whose send returned nothing counts as a failure.
         recordAgentSendResults(sessions.map { ($0.provider, result.web[$0.id]) })
         recordSharedSendTelemetry(result, comparisonID: comparisonID, existingID: existingID, recipients: recipients, followUpID: followUpID, started: telemetryStarted)
         recordSharedContext(result, request: request, comparisonID: comparisonID, trimmed: trimmed, allRecipients: allRecipients, followUpID: followUpID)
         return .sent(comparisonID: comparisonID, result: result)
+    }
+
+    private func canPrepareNativeProgressively(_ request: SharedSendRequest) -> Bool {
+        guard request.nativeOnly else { return false }
+        guard let existingID = request.existingID else { return true }
+        return request.sessions.allSatisfy { comparison(existingID)?.resolvedWebAgentIDs.contains($0.id) == true }
+    }
+
+    private func targetsAllComparisonRecipients(_ comparisonID: UUID, sessions: [WebAgentSession], recipients: Set<UUID>) -> Bool {
+        guard let comparison = comparison(comparisonID) else { return false }
+        return Set(comparison.resolvedWebAgentIDs) == Set(sessions.map(\.id)) && Set(comparison.members.map(\.id)) == recipients
     }
 
     /// Progressive Mac app sends only need the comparison; other sends prepare every
@@ -152,8 +160,8 @@ extension AppModel {
 
     /// Binds the broadcast to the conversation, adds the sessions, and freezes its shared
     /// context. False stops the send.
-    private func bindSharedSend(_ broadcast: UUID, comparisonID: UUID, sessions: [WebAgentSession]) -> Bool {
-        guard bindSharedWebBroadcast(broadcast, to: comparisonID), comparison(comparisonID)?.endedAt == nil else { return false }
+    private func bindSharedSend(_ lease: SharedBroadcastLease, comparisonID: UUID, sessions: [WebAgentSession]) -> Bool {
+        guard bindSharedWebBroadcast(lease, to: comparisonID), comparison(comparisonID)?.endedAt == nil else { return false }
         if let i = index(comparisonID) {
             let previous = state.comparisons[i].resolvedWebAgentIDs
             state.comparisons[i].setWebAgents(previous + sessions.map(\.id))
@@ -179,7 +187,7 @@ extension AppModel {
         return planned
     }
 
-    private func broadcastShared(_ request: SharedSendRequest, broadcast: UUID, comparisonID: UUID, progressiveNative: Bool,
+    private func broadcastShared(_ request: SharedSendRequest, lease: SharedBroadcastLease, comparisonID: UUID, progressiveNative: Bool,
                                  prepared: SharedSendPreparation, plannedAttempts: [WebAgentID: UUID], followUpID: UUID) async -> AgentBroadcastResult {
         let sessions = request.sessions, recipients = request.recipients, existingID = request.existingID
         let sentAttachments = request.attachments
@@ -190,14 +198,14 @@ extension AppModel {
         let barrier = BroadcastSubmissionBarrier { [weak self] in
             guard let self, !Task.isCancelled, !sessions.isEmpty,
                   web.comparisonID == comparisonID, self.comparison(comparisonID)?.endedAt == nil else { return }
-            self.finishSharedWebInputs(broadcast)
+            self.finishSharedWebInputs(lease)
         }
         return await AgentBroadcast.send(draft: request.draft, currentDraft: request.currentDraft, shouldClearDraft: {
             request.shouldClearDraft() && web.comparisonID == comparisonID
         }, clearDraft: request.clearDraft, web: { text, confirmed in
             let didConfirm: @MainActor @Sendable () -> Void = { [weak self] in
                 confirmed()
-                self?.confirmSharedWebSubmission(broadcast)
+                self?.confirmSharedWebSubmission(lease)
             }
             let submitted: [WebAgentID: WebSendAttempt]
             if progressiveNative {
@@ -215,7 +223,7 @@ extension AppModel {
                                                                interactive: interactive, attachments: sentAttachments, followUpID: followUpID) else { return nil }
             return AgentBroadcast.messagesResult(states: states, comparisonID: comparisonID, onConfirmed: {
                 confirmed()
-                self.confirmSharedWebSubmission(broadcast)
+                self.confirmSharedWebSubmission(lease)
             })
         })
     }
@@ -263,37 +271,44 @@ extension AppModel {
         persist()
     }
 
-    /// One website, app, CLI or bot agent, from its pane or from remote control. The caller
-    /// takes the slot first: `webBroadcastBusy = true`, or `beginIndependentNativeReply()`
-    /// for a private reply while a shared send's replies are still arriving (`independent`).
+    /// One website, app, CLI or bot agent, from its pane or from remote control.
+    /// `lease` comes from `beginDirectSend(independent:)`; this method releases it.
     /// `prepared` runs once the conversation exists (the pane uses it to show the comparison).
-    func sendDirect(_ text: String, to session: WebAgentSession, existingID: UUID?, interactive: Bool = true, independent: Bool = false,
-                    action: String? = nil, prepared: () -> Void = {}) async -> (comparisonID: UUID?, attempt: WebSendAttempt?) {
-        defer {
-            if independent { finishIndependentNativeReply() }
-            else { webBroadcastBusy = false }
-        }
-        let id: UUID
-        if let existingID { id = existingID }
-        else {
-            guard let created = await prepareWebComparison(text, recipientIDs: [], agents: [session.id], interactive: interactive) else { return (nil, nil) }
-            id = created
-        }
-        do { try freezeSharedContext(id) } catch { self.error = error.localizedDescription; return (id, nil) }
-        guard let i = index(id) else { return (nil, nil) }
-        if state.comparisons[i].resolvedWebAgentIDs.contains(session.id) != true {
-            state.comparisons[i].setWebAgents(state.comparisons[i].resolvedWebAgentIDs + [session.id])
-        }
-        do { try save() } catch { self.error = error.localizedDescription; return (id, nil) }
+    func sendDirect(_ text: String, to session: WebAgentSession, existingID: UUID?, interactive: Bool = true,
+                    lease: DirectSendLease, action: String? = nil, prepared: () -> Void = {}) async -> (comparisonID: UUID?, attempt: WebSendAttempt?) {
+        guard webBroadcastReplyGate.isActive(lease) else { return (nil, nil) }
+        defer { finishDirectSend(lease) }
+        guard let id = await resolveDirectComparisonID(text, session: session, existingID: existingID, interactive: interactive) else { return (nil, nil) }
+        let membership = prepareDirectMembership(id, session: session)
+        guard membership.ready else { return (membership.comparisonID, nil) }
         prepared()
         let telemetryStarted = Date()
         let attempt = await session.send(text, comparisonID: id, action: action)
-        recordAgentSendResults([(session.provider, attempt)])
-        if let attempt, attempt.status.confirmsSubmission {
-            recordMessageSubmission(kind: .private, recipientCount: 1, started: telemetryStarted, logicalID: attempt.id)
-        } else { recordOperation(.send, success: false, started: telemetryStarted) }
+        recordDirectSendTelemetry(session: session, attempt: attempt, started: telemetryStarted)
         webAgents.setComparison(id)
         return (id, attempt)
+    }
+
+    private func resolveDirectComparisonID(_ text: String, session: WebAgentSession, existingID: UUID?, interactive: Bool) async -> UUID? {
+        if let existingID { return existingID }
+        return await prepareWebComparison(text, recipientIDs: [], agents: [session.id], interactive: interactive)
+    }
+
+    private func prepareDirectMembership(_ id: UUID, session: WebAgentSession) -> (comparisonID: UUID?, ready: Bool) {
+        do { try freezeSharedContext(id) } catch { self.error = error.localizedDescription; return (id, false) }
+        guard let i = index(id) else { return (nil, false) }
+        if state.comparisons[i].resolvedWebAgentIDs.contains(session.id) != true {
+            state.comparisons[i].setWebAgents(state.comparisons[i].resolvedWebAgentIDs + [session.id])
+        }
+        do { try save() } catch { self.error = error.localizedDescription; return (id, false) }
+        return (id, true)
+    }
+
+    private func recordDirectSendTelemetry(session: WebAgentSession, attempt: WebSendAttempt?, started: Date) {
+        recordAgentSendResults([(session.provider, attempt)])
+        if let attempt, attempt.status.confirmsSubmission {
+            recordMessageSubmission(kind: .private, recipientCount: 1, started: started, logicalID: attempt.id)
+        } else { recordOperation(.send, success: false, started: started) }
     }
 
     /// A Messages follow-up with text and files supplied by a remote client. They go to the
