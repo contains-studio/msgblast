@@ -186,6 +186,7 @@ struct MainView: View {
     @StateObject private var captureLayout = ChatCaptureLayout()
     @State private var selection = DetailSelection.agents
     @State private var showingComparison: Bool
+    @State private var showingDecisionQueue = false
     private var sidebarSelectionColor: Color { Color.primary.opacity(controlActiveState == .inactive ? 0.06 : 0.10) }
     private var sidebarIconColor: Color { controlActiveState == .inactive ? .secondary : .accentColor }
     private var showingAgents: Bool { selection == .agents && !showingComparison }
@@ -291,7 +292,20 @@ struct MainView: View {
         .alert("msgblast", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") { model.error = nil }
         } message: { Text(model.error ?? "") }
+        .sheet(isPresented: $showingDecisionQueue) {
+            DecisionQueueView(
+                model: model,
+                web: model.webAgents,
+                wants: model.wants,
+                openWants: { selection = .wants }
+            )
+        }
         .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                NeedsYouToolbarButton(model: model, web: model.webAgents, wants: model.wants) {
+                    showingDecisionQueue = true
+                }
+            }
             if selection == .discover {
                 ToolbarItem(placement: .navigation) {
                     Button {
