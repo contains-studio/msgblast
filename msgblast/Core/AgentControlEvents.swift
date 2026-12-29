@@ -74,10 +74,11 @@ public struct AgentControlEvent: Codable, Equatable, Sendable {
     public func observe(_ snapshot: AgentControlSnapshot, date: Date = Date()) {
         defer { lastLook = date }
         guard let old = last else { last = snapshot; return }
+        let base = old.adopting(snapshot, createdBefore: lastLook)
         var next = snapshot
         // A reply still streaming is counted once its agent is no longer busy.
-        for key in snapshot.settling { next.replies[key] = old.replies[key] }
-        for change in next.changes(since: old.adopting(next, createdBefore: lastLook)) {
+        for key in snapshot.settling { next.replies[key] = base.replies[key] ?? 0 }
+        for change in next.changes(since: base) {
             publish(change.kind, comparisonID: change.comparisonID, agent: change.agent, detail: change.detail, date: date)
         }
         last = next
@@ -120,7 +121,6 @@ public struct AgentControlSnapshot: Equatable, Sendable {
         let watched = Set(replies.keys.map(\.comparisonID))
             .union(states.keys.map(\.comparisonID))
             .union(created.keys)
-            .union(settling.map(\.comparisonID))
         let joined = { (id: UUID) in !watched.contains(id) && (next.created[id] ?? .distantPast) < date }
         var base = self
         for (key, count) in next.replies where joined(key.comparisonID) { base.replies[key] = count }

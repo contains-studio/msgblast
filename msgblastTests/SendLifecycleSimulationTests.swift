@@ -759,6 +759,36 @@ final class SendLifecycleSimulationTests: XCTestCase {
     }
 
     @MainActor
+    func testRegressionOlderComparisonRejoiningWhileSettlingDoesNotAnnounceHistory() {
+        let clock = SimClock()
+        let feed = AgentControlEvents()
+        feed.observe(AgentControlSnapshot(), date: clock.now)
+
+        let older = UUID(uuidString: "00000000-0000-4000-8000-0000000000A2")!
+        let olderKey = AgentControlSnapshot.Key(comparisonID: older, agent: "claude")
+        var snap = AgentControlSnapshot()
+        snap.created[older] = clock.now.addingTimeInterval(-3600)
+        snap.replies[olderKey] = 3
+        snap.settling = [olderKey]
+        clock.advance(milliseconds: 1000)
+        feed.observe(snap, date: clock.now)
+        XCTAssertTrue(feed.events.isEmpty)
+
+        // Settling finishes with the same historical count: must not announce pre-existing replies.
+        snap.settling = []
+        clock.advance(milliseconds: 1000)
+        feed.observe(snap, date: clock.now)
+        XCTAssertTrue(feed.events.isEmpty)
+
+        // A genuinely new reply arriving afterward is announced.
+        snap.replies[olderKey] = 4
+        clock.advance(milliseconds: 1000)
+        feed.observe(snap, date: clock.now)
+        XCTAssertEqual(feed.events.map(\.kind), [.replyArrived])
+        XCTAssertEqual(feed.events.first?.comparisonID, older)
+    }
+
+    @MainActor
     private func runAgentControlEventsSeed(seed: UInt64) async {
         var rng = SimPRNG(seed: seed)
         let clock = SimClock()
@@ -806,14 +836,19 @@ final class SendLifecycleSimulationTests: XCTestCase {
             XCTAssertEqual(feed.events.count, beforeCount, "Settling reply emitted early (MSGBLAST_SIM_SEED=\(seed))")
         case 1:
             let hadPending = snap.settling.remove(key1) != nil
+            let hadOldSettling = snap.settling.remove(oldKey) != nil
             feed.observe(snap, date: clock.now)
             if hadPending {
                 XCTAssertTrue(feed.events.dropFirst(beforeCount).contains { $0.kind == .replyArrived && $0.comparisonID == c1 }, "MSGBLAST_SIM_SEED=\(seed)")
+            }
+            if hadOldSettling {
+                XCTAssertFalse(feed.events.dropFirst(beforeCount).contains { $0.kind == .replyArrived && $0.comparisonID == oldComp }, "Historical reply announced after settling (MSGBLAST_SIM_SEED=\(seed))")
             }
         case 2:
             let firstJoin = snap.created[oldComp] == nil
             snap.created[oldComp] = oldCreated
             snap.replies[oldKey] = 3
+            if firstJoin, rng.nextBool() { snap.settling.insert(oldKey) }
             feed.observe(snap, date: clock.now)
             if firstJoin {
                 XCTAssertFalse(feed.events.dropFirst(beforeCount).contains { $0.comparisonID == oldComp && $0.kind == .replyArrived }, "MSGBLAST_SIM_SEED=\(seed)")
