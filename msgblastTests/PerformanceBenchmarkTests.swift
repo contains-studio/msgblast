@@ -18,6 +18,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
 
     private struct FakeWantService: WantService {
         let delay: Duration
+        var listDelays: [String: Duration] = [:]
         let listIDs: [String]
         let listsByID: [String: WantList]
         let commentsByListID: [String: [WantComment]]
@@ -26,7 +27,7 @@ final class PerformanceBenchmarkTests: XCTestCase {
 
         func writableListIDs() async throws -> [String] { try await Task.sleep(for: delay); return listIDs }
         func list(_ id: String) async throws -> WantList {
-            try await Task.sleep(for: delay)
+            try await Task.sleep(for: listDelays[id] ?? delay)
             guard let found = listsByID[id] else { throw WantError.invalidResponse }
             return found
         }
@@ -240,6 +241,25 @@ final class PerformanceBenchmarkTests: XCTestCase {
         print(summarize(label: "wants.reload (5 lists + 5 items @ 50ms)", samples: samples).summaryLine)
         let snap = PerformanceTrace.shared.snapshot()
         XCTAssertTrue(snap.components.contains { $0.component == .wantsReload && $0.count >= 5 })
+    }
+
+    func testWantReloadPreservesOrderAndCancelsCleanly() async throws {
+        var service = makeSimulatedWantService(delay: .milliseconds(5), listCount: 5)
+        service.listDelays = ["lst_0": .milliseconds(60), "lst_1": .milliseconds(45), "lst_2": .milliseconds(30), "lst_3": .milliseconds(15), "lst_4": .milliseconds(5)]
+        let result = try await WantReload.load(service: service, removedLists: ["lst_2"], openItemIDs: ["itm_0_0", "itm_4_0"])
+        XCTAssertEqual(result.lists.map(\.id), ["lst_0", "lst_1", "lst_3", "lst_4"])
+        XCTAssertEqual(Set(result.entries.keys), ["itm_0_0", "itm_4_0"])
+
+        var checks = 0
+        do {
+            _ = try await WantReload.load(service: service, removedLists: [], openItemIDs: ["itm_0_0"]) {
+                checks += 1
+                if checks >= 2 { throw CancellationError() }
+            }
+            XCTFail("Expected CancellationError when checkActive fences reload")
+        } catch is CancellationError {
+            XCTAssertGreaterThanOrEqual(checks, 2)
+        }
     }
 
     func testMeasureDesktopAppCallSubprocessOverhead() async throws {
