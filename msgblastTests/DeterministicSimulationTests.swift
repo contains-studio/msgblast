@@ -281,23 +281,36 @@ final class SimRemoteLink {
     /// Drops the connection immediately, optionally delivering only a partial prefix of buffered bytes first.
     func drop(partialPrefixBytes: Int? = nil) {
         guard !isClosed else { return }
+        var sentPrefix = false
         if let limit = partialPrefixBytes, limit > 0 {
-            sendPartialPrefix(limit, from: &serverPipe)
-            sendPartialPrefix(limit, from: &clientPipe)
+            sentPrefix = sendPartialPrefix(limit, from: &serverPipe) || sentPrefix
+            sentPrefix = sendPartialPrefix(limit, from: &clientPipe) || sentPrefix
         }
         isClosed = true
         serverPipe.coalesceBuffer = Data()
         clientPipe.coalesceBuffer = Data()
         serverPipe.queue.removeAll()
         clientPipe.queue.removeAll()
-        serverPipe.sender.close()
-        clientPipe.sender.close()
+        let serverSender = serverPipe.sender
+        let clientSender = clientPipe.sender
+        if sentPrefix {
+            // Let InMemoryRemoteConnection's queued @MainActor drain deliver the truncated prefix before close.
+            Task { @MainActor in
+                serverSender.close()
+                clientSender.close()
+            }
+        } else {
+            serverSender.close()
+            clientSender.close()
+        }
     }
 
-    private func sendPartialPrefix(_ limit: Int, from pipe: inout Pipe) {
+    @discardableResult
+    private func sendPartialPrefix(_ limit: Int, from pipe: inout Pipe) -> Bool {
         let pending = pipe.queue.first?.data ?? pipe.coalesceBuffer
-        guard !pending.isEmpty else { return }
+        guard !pending.isEmpty else { return false }
         pipe.sender.send(Data(pending.prefix(min(limit, pending.count))))
+        return true
     }
 
     var hasPendingBytes: Bool {
@@ -388,10 +401,15 @@ final class DeterministicSimulationTests: XCTestCase {
         )
         var decoder = RemoteFrameDecoder()
         var decoded: [Data] = []
+        var truncatedBytes = Data()
+        var capturingTruncated = false
+        var receivedAfterClose = false
         var closed = false
         var lockEvents: [Bool] = []
         link.onLockChange = { lockEvents.append($0) }
         client.onReceive = { bytes in
+            if closed { receivedAfterClose = true }
+            if capturingTruncated { truncatedBytes.append(bytes) }
             if let frames = try? decoder.append(bytes) { decoded += frames }
         }
         client.onClose = { closed = true }
@@ -409,8 +427,15 @@ final class DeterministicSimulationTests: XCTestCase {
         XCTAssertEqual(decoded, payloads)
         XCTAssertEqual(decoder.bufferedByteCount, 0)
 
-        link.drop(partialPrefixBytes: 2)
+        let truncatedFrame = try RemoteFraming.frame(Data("truncated-on-drop".utf8))
+        capturingTruncated = true
+        link.profile = RemoteFaultProfile(fragmentProbability: 0, coalesceProbability: 1, maxDelayMilliseconds: 25)
+        server.send(truncatedFrame)
+        link.drop(partialPrefixBytes: 3)
         let didClose = await simPump(links: [link]) { closed }
         XCTAssertTrue(didClose)
+        XCTAssertFalse(receivedAfterClose)
+        XCTAssertEqual(truncatedBytes, Data(truncatedFrame.prefix(3)))
+        XCTAssertEqual(decoder.bufferedByteCount, 3)
     }
 }
