@@ -2,6 +2,49 @@ import SwiftUI
 import AppKit
 import msgblastCore
 
+private actor MessagesHistoryLoader {
+    struct Snapshot: Sendable {
+        let database: MessagesDatabase
+        let version: Int64
+        let chats: [Chat]
+        let messages: [String: [Message]]
+    }
+
+    enum PollResult: Sendable {
+        case unchanged
+        case loaded(Snapshot)
+    }
+
+    func poll(path: String, existing: MessagesDatabase?, lastVersion: Int64?, chatStarts: [String: Int64]) throws -> PollResult {
+        let db: MessagesDatabase
+        let version: Int64
+        if let existing, let current = try? existing.changeVersion() {
+            if let lastVersion, current == lastVersion { return .unchanged }
+            db = existing
+            version = current
+        } else {
+            db = try MessagesDatabase(path: path)
+            version = try db.changeVersion()
+        }
+        let chats = try db.chats()
+        var messages: [String: [Message]] = [:]
+        messages.reserveCapacity(chatStarts.count)
+        for (chatID, start) in chatStarts {
+            messages[chatID] = try db.messages(chatID: chatID, after: start)
+        }
+        return .loaded(Snapshot(database: db, version: version, chats: chats, messages: messages))
+    }
+
+    func loadMessages(database: MessagesDatabase, chatIDs: [String]) throws -> [String: [Message]] {
+        var result: [String: [Message]] = [:]
+        result.reserveCapacity(chatIDs.count)
+        for chatID in chatIDs {
+            result[chatID] = try database.messages(chatID: chatID)
+        }
+        return result
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var state = AppState()
@@ -137,6 +180,10 @@ final class AppModel: ObservableObject {
     private var demoContactsConnected = !ProcessInfo.processInfo.arguments.contains("--contacts-access-preview")
     private var storageLoadFailed = false
     private var lastDataVersion: Int64?
+    private let historyLoader = MessagesHistoryLoader()
+    private var backgroundRefreshInFlight = false
+    private var refreshGeneration = 0
+    private var pendingDraftSave: Task<Void, Never>?
     init() {
         demo = ProcessInfo.processInfo.arguments.contains("--demo") || Bundle.main.object(forInfoDictionaryKey: "msgblastDemo") as? Bool == true
         personalAgent = PersonalAgentController(demo: demo && Bundle.main.object(forInfoDictionaryKey: "msgblastLiveWebPreview") as? Bool != true)
@@ -182,11 +229,15 @@ final class AppModel: ObservableObject {
         }
     }
     func save() throws {
+        pendingDraftSave?.cancel()
+        pendingDraftSave = nil
         guard !storageLoadFailed else { throw AppFailure.blocked("Saved state is unavailable. It will not be overwritten. You can quit or update after new drafts are saved separately in \(local.url.deletingLastPathComponent().appendingPathComponent("Recovery").path). Repair the saved state before sending.") }
         try local.save(state)
         didSave?(state)
     }
     func saveForTermination() throws {
+        pendingDraftSave?.cancel()
+        pendingDraftSave = nil
         if storageLoadFailed {
             try QuitStateRecovery.preserve(state, originalURL: local.url)
         } else {
@@ -273,14 +324,59 @@ final class AppModel: ObservableObject {
     private func refreshIfChanged() {
         refreshContactAccess()
         guard !needsOnboarding || usesMessages else { return }
-        guard !busy, !demo else { return }
-        do {
-            if let database, try database.changeVersion() == lastDataVersion { return }
-        } catch { database = nil; lastDataVersion = nil }
-        refresh()
+        guard !busy, !demo, !permissionGuidePreview, !backgroundRefreshInFlight else { return }
+        backgroundRefreshInFlight = true
+        let generation = refreshGeneration
+        let existingDB = database
+        let version = lastDataVersion
+        let starts = comparisonChatStarts()
+        let path = NSHomeDirectory() + "/Library/Messages/chat.db"
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.backgroundRefreshInFlight = false }
+            do {
+                let result = try await self.historyLoader.poll(path: path, existing: existingDB, lastVersion: version, chatStarts: starts)
+                guard !self.busy, !self.demo, self.refreshGeneration == generation else { return }
+                if case .loaded(let snapshot) = result { try self.applyDatabaseSnapshot(snapshot) }
+            } catch {
+                guard !self.busy, !self.demo, self.refreshGeneration == generation else { return }
+                self.databaseAvailable = false
+                self.databaseStatus = error.localizedDescription
+                self.database = nil
+                self.lastDataVersion = nil
+                self.accessGuide.observeHistory(available: false)
+            }
+        }
+    }
+    private func comparisonChatStarts() -> [String: Int64] {
+        var anchored: [String: Int64?] = [:]
+        for member in state.comparisons.flatMap(\.members) {
+            if let row = member.anchor?.rowID {
+                anchored[member.chat.id] = anchored[member.chat.id].flatMap { $0 }.map { min($0, row) } ?? row
+            } else if anchored[member.chat.id] == nil {
+                anchored[member.chat.id] = .some(nil)
+            }
+        }
+        return anchored.mapValues { $0 ?? 0 }
+    }
+    private func applyDatabaseSnapshot(_ snapshot: MessagesHistoryLoader.Snapshot) throws {
+        database = snapshot.database
+        if chats != snapshot.chats { chats = snapshot.chats }
+        let destinationChanged = state.pinBusinessDestinations(chats: snapshot.chats)
+        let selectionChanged = state.retainAvailableSelection(chats: snapshot.chats)
+        if destinationChanged || selectionChanged { try save() }
+        if !databaseAvailable { databaseAvailable = true }
+        if databaseStatus != "Messages history available · read-only" { databaseStatus = "Messages history available · read-only" }
+        for (chatID, fresh) in snapshot.messages where messages[chatID] != fresh {
+            messages[chatID] = fresh
+        }
+        try reconcile()
+        lastDataVersion = snapshot.version
+        accessGuide.observeHistory(available: databaseAvailable)
     }
     func refresh(forMessagesSetup: Bool = false) {
         guard !busy else { return }
+        refreshGeneration &+= 1
         refreshContactAccess()
         guard forMessagesSetup || !needsOnboarding || usesMessages else { return }
         defer { accessGuide.observeHistory(available: databaseAvailable) }
@@ -297,25 +393,15 @@ final class AppModel: ObservableObject {
             return
         }
         do {
-            if database == nil { database = try MessagesDatabase(path: NSHomeDirectory() + "/Library/Messages/chat.db") }
-            guard let database else { return }
-            let version = try database.changeVersion()
-            let freshChats = try database.chats()
-            if chats != freshChats { chats = freshChats }
-            let destinationChanged = state.pinBusinessDestinations(chats: freshChats)
-            let selectionChanged = state.retainAvailableSelection(chats: freshChats)
-            if destinationChanged || selectionChanged { try save() }
-            if !databaseAvailable { databaseAvailable = true }
-            if databaseStatus != "Messages history available · read-only" { databaseStatus = "Messages history available · read-only" }
-            let members = state.comparisons.flatMap(\.members)
-            for chatID in Set(members.map(\.chat.id)) {
-                let start = members.filter { $0.chat.id == chatID }.compactMap(\.anchor?.rowID).min() ?? 0
-                let fresh = try database.messages(chatID: chatID, after: start)
-                if messages[chatID] != fresh { messages[chatID] = fresh }
+            let db = try database ?? MessagesDatabase(path: NSHomeDirectory() + "/Library/Messages/chat.db")
+            let version = try db.changeVersion()
+            let freshChats = try db.chats()
+            var loaded: [String: [Message]] = [:]
+            for (chatID, start) in comparisonChatStarts() {
+                loaded[chatID] = try db.messages(chatID: chatID, after: start)
             }
-            try reconcile()
-            lastDataVersion = version
-        } catch { databaseAvailable = false; databaseStatus = error.localizedDescription; database = nil }
+            try applyDatabaseSnapshot(MessagesHistoryLoader.Snapshot(database: db, version: version, chats: freshChats, messages: loaded))
+        } catch { databaseAvailable = false; databaseStatus = error.localizedDescription; database = nil; lastDataVersion = nil }
     }
     func refreshContactAccess() {
         let available = demo ? demoContactsConnected : contacts.status == .authorized
@@ -520,7 +606,16 @@ final class AppModel: ObservableObject {
         state.draft = text
         if state.workspaceDrafts == nil { state.workspaceDrafts = [:] }
         state.workspaceDrafts?[webAgents.comparisonID?.uuidString ?? "new"] = text
-        persist()
+        scheduleDraftSave()
+    }
+    private func scheduleDraftSave() {
+        pendingDraftSave?.cancel()
+        pendingDraftSave = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingDraftSave = nil
+            self.persist()
+        }
     }
     var canStartNewBlast: Bool {
         !needsOnboarding && !needsSharingChoice && error == nil && !busy &&
@@ -728,12 +823,19 @@ final class AppModel: ObservableObject {
         let available = demo ? chats : try database?.chats() ?? []
         guard available.contains(where: { $0.id == chat.id && $0.eligible && ChatResolver.normalize($0.handle) == ChatResolver.normalize(chat.handle) }) else { throw AppFailure.blocked("The saved destination is no longer an eligible one-to-one Messages chat. Nothing was sent.") }
     }
+    private struct PendingAnchor: Sendable {
+        let memberIndex: Int
+        let memberID: UUID
+        let chat: Chat
+        let baseline: Int64
+    }
     func submit(_ id: UUID, retry: Bool, only memberID: UUID? = nil, telemetryManagedExternally: Bool = false) async {
         guard let i = index(id), state.comparisons[i].endedAt == nil, !busy else { return }
         let telemetryStarted = Date()
         let previouslySubmitted = Set(state.comparisons[i].members.filter { $0.submission == .submitted }.map(\.id))
         do { try RecipientSet.validate(state.comparisons[i].members) } catch { self.error = error.localizedDescription; return }
         busy = true; defer { busy = false; refresh() }
+        var pendingAnchors: [PendingAnchor] = []
         for j in state.comparisons[i].members.indices {
             let member = state.comparisons[i].members[j]
             guard memberID == nil || member.id == memberID else { continue }
@@ -746,15 +848,16 @@ final class AppModel: ObservableObject {
                 if demo && state.comparisons[i].members[j].submission == .submitted { scheduleDemoReply(id, memberID: member.id) }
                 continue
             }
-            await submitPlainMember(comparisonID: id, comparisonIndex: i, memberIndex: j)
+            await submitPlainMember(comparisonIndex: i, memberIndex: j).map { pendingAnchors.append($0) }
         }
+        await reconcilePendingAnchors(comparisonID: id, comparisonIndex: i, prompt: state.comparisons[i].prompt, pending: pendingAnchors)
         if !telemetryManagedExternally {
             let submitted = state.comparisons[i].members.filter { $0.submission == .submitted && !previouslySubmitted.contains($0.id) }.count
             if submitted > 0 { recordMessageSubmission(kind: .shared, recipientCount: submitted, started: telemetryStarted, logicalID: id) }
             else { recordOperation(.send, success: false, started: telemetryStarted) }
         }
     }
-    private func submitPlainMember(comparisonID id: UUID, comparisonIndex i: Int, memberIndex j: Int) async {
+    private func submitPlainMember(comparisonIndex i: Int, memberIndex j: Int) async -> PendingAnchor? {
         let member = state.comparisons[i].members[j]
         var attempted = false
         do {
@@ -763,13 +866,12 @@ final class AppModel: ObservableObject {
             try await dispatchPlainMember(prompt: state.comparisons[i].prompt, chat: member.chat)
             state.comparisons[i].members[j].submission = .submitted
             try save()
-            try await awaitAnchor(comparisonIndex: i, memberIndex: j, chat: member.chat, baseline: baseline)
-            try save()
-            if demo { scheduleDemoReply(id, memberID: member.id) }
+            return PendingAnchor(memberIndex: j, memberID: member.id, chat: member.chat, baseline: baseline)
         } catch {
             state.comparisons[i].members[j].submission = Submission.failure(afterAttempt: attempted, error: error)
             state.comparisons[i].members[j].error = error.localizedDescription
             persist()
+            return nil
         }
     }
     private func preparePlainMember(comparisonIndex i: Int, memberIndex j: Int, member: Member) throws -> Int64 {
@@ -794,24 +896,54 @@ final class AppModel: ObservableObject {
             else { try await MessageSender().send(prompt, to: chat) }
         }
     }
-    private func awaitAnchor(comparisonIndex i: Int, memberIndex j: Int, chat: Chat, baseline: Int64) async throws {
+    private func reconcilePendingAnchors(comparisonID id: UUID, comparisonIndex i: Int, prompt: String, pending: [PendingAnchor]) async {
+        guard !pending.isEmpty else { return }
         // Keep submitted status even when the record takes time to appear. No automatic resend.
-        try await PerformanceTrace.shared.measureAsync(.sendAnchor, itemCount: 1) {
-            for _ in 0..<6 {
-                let fresh = try latest(chat)
-                let candidates = fresh.filter { $0.id > baseline && $0.outgoing && $0.text == state.comparisons[i].prompt }
-                if candidates.count == 1, let found = candidates.first {
-                    state.comparisons[i].members[j].anchor = Anchor(rowID: found.id, guid: found.guid)
-                    messages[chat.id] = fresh
-                    break
-                }
-                if candidates.count > 1 { state.comparisons[i].members[j].error = "Multiple matching outgoing records. Anchor is ambiguous; no resend."; break }
-                try await Task.sleep(for: .milliseconds(500))
+        await PerformanceTrace.shared.measureAsync(.sendAnchor, itemCount: pending.count) {
+            var remaining = pending
+            for round in 0..<6 {
+                remaining = await pollAnchorRound(comparisonIndex: i, prompt: prompt, pending: remaining)
+                if remaining.isEmpty { break }
+                if round < 5 { try? await Task.sleep(for: .milliseconds(500)) }
             }
-            if state.comparisons[i].members[j].anchor == nil {
-                state.comparisons[i].members[j].error = "Submitted, awaiting an unambiguous history anchor. Refresh to reconcile."
+            for item in remaining where state.comparisons[i].members[item.memberIndex].anchor == nil && state.comparisons[i].members[item.memberIndex].error == nil {
+                state.comparisons[i].members[item.memberIndex].error = "Submitted, awaiting an unambiguous history anchor. Refresh to reconcile."
+            }
+            persist()
+            if demo {
+                for item in pending { scheduleDemoReply(id, memberID: item.memberID) }
             }
         }
+    }
+    private func pollAnchorRound(comparisonIndex i: Int, prompt: String, pending: [PendingAnchor]) async -> [PendingAnchor] {
+        let histories: [String: [Message]]
+        if demo {
+            histories = Dictionary(uniqueKeysWithValues: pending.map { ($0.chat.id, messages[$0.chat.id] ?? []) })
+        } else if let database {
+            let chatIDs = Array(Set(pending.map(\.chat.id)))
+            do { histories = try await historyLoader.loadMessages(database: database, chatIDs: chatIDs) }
+            catch {
+                for item in pending { state.comparisons[i].members[item.memberIndex].error = error.localizedDescription }
+                return []
+            }
+        } else {
+            for item in pending { state.comparisons[i].members[item.memberIndex].error = databaseStatus }
+            return []
+        }
+        var unresolved: [PendingAnchor] = []
+        for item in pending {
+            let fresh = histories[item.chat.id] ?? []
+            let candidates = fresh.filter { $0.id > item.baseline && $0.outgoing && $0.text == prompt }
+            if candidates.count == 1, let found = candidates.first {
+                state.comparisons[i].members[item.memberIndex].anchor = Anchor(rowID: found.id, guid: found.guid)
+                messages[item.chat.id] = fresh
+            } else if candidates.count > 1 {
+                state.comparisons[i].members[item.memberIndex].error = "Multiple matching outgoing records. Anchor is ambiguous; no resend."
+            } else {
+                unresolved.append(item)
+            }
+        }
+        return unresolved
     }
     func reconcile() throws {
         var changed = false

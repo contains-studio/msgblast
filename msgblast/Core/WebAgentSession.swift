@@ -928,8 +928,15 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
 
     private func refreshPages() async {
         guard connected, !shuttingDown, !flushingDrafts else { return }
-        for page in Array(pages.values) { await refresh(page) }
+        let keys = Array(pages.keys)
+        await withTaskGroup(of: Void.self) { group in
+            for key in keys { group.addTask { await self.refreshPage(forKey: key) } }
+        }
         await unloadInactivePages()
+    }
+
+    private func refreshPage(forKey key: String) async {
+        if let page = pages[key] { await refresh(page) }
     }
 
     private func refresh(_ page: WebConversationPage) async {
