@@ -673,7 +673,9 @@ public final class WebAgentSession: NSObject, ObservableObject {
         await unloadInactivePages()
     }
 
-    func refresh(_ page: WebConversationPage) async {
+    func refreshPage(_ page: WebConversationPage) async { await refresh(page) }
+
+    private func refresh(_ page: WebConversationPage) async {
         guard !shuttingDown, !flushingDrafts, !page.loading, !page.refreshing, pages[page.key] === page else { return }
         page.refreshing = true
         defer { page.refreshing = false }

@@ -284,7 +284,7 @@ extension WebAgentSession: WKNavigationDelegate, WKUIDelegate {
         if let navigation = page.navigationError, page.error == navigation { page.error = nil }
         page.navigationError = nil
         publish(page)
-        Task { await refresh(page) }
+        Task { await refreshPage(page) }
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
