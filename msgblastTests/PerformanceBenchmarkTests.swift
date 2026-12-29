@@ -160,6 +160,66 @@ final class PerformanceBenchmarkTests: XCTestCase {
         print(stats.summaryLine)
     }
 
+    func testMessageLinkPreviewMatchesNSDataDetectorOnEdgeCases() throws {
+        let detector = try NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+        let samples = [
+            "", "Plain text without links", "Email only: hello@example.com", "Version v2.3.4 released",
+            "Check https://example.com/items/42?ref=1 today", "http://example.org/docs",
+            "Uppercase HTTPS://EXAMPLE.COM/Path", "Wrapped (https://example.com/path).",
+            "Wiki https://en.wikipedia.org/wiki/Swift_(programming_language) reference",
+            "Post https://medium.com/@author/perf-notes", "Two https://a.test/1 and https://b.test/2",
+            "Mail mailto:hi@example.com then https://c.test/ok", "Bare domain example.com/guide",
+            "Unicode https://example.com/café/menu", "http://localhost:8080/health",
+            "https://example.com/only-link",
+        ]
+        for (idx, text) in samples.enumerated() {
+            let msg = Message(id: Int64(idx + 1), guid: "edge-\(idx)", chatID: "c", text: text, outgoing: false)
+            let actual = msg.linkPreview
+            let expected = referenceLinkPreview(text: text, detector: detector)
+            XCTAssertEqual(actual?.url, expected?.url, "URL mismatch for sample: \(text)")
+            XCTAssertEqual(actual?.remainingText, expected?.remainingText, "Text mismatch for sample: \(text)")
+        }
+    }
+
+    private func referenceLinkPreview(text: String, detector: NSDataDetector) -> (url: URL, remainingText: String)? {
+        let matches = detector.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard let match = matches.first(where: { ["http", "https"].contains($0.url?.scheme?.lowercased() ?? "") }),
+              let url = match.url, let range = Range(match.range, in: text) else { return nil }
+        var remaining = text
+        remaining.removeSubrange(range)
+        return (url, remaining.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func testRemoteProjectionBuilderCacheInvalidationAndExpiry() {
+        var input = makeProjectionFixture(comparisonCount: 3, turnsPerComparison: 6)
+        let nativeID = WebAgentID(provider: .claudeApp)
+        let created = input.comparisons[0].created
+        input.comparisons[0].setWebAgents([.claude, nativeID])
+        var waiting = WebSendAttempt(text: input.comparisons[0].prompt, status: .waiting)
+        waiting.comparisonID = input.comparisons[0].id
+        waiting.created = created
+        input.webAttempts[input.comparisons[0].id, default: [:]][nativeID] = [waiting]
+
+        let atStart = RemoteProjectionBuilder.state(from: input, now: created.addingTimeInterval(10))
+        let repeated = RemoteProjectionBuilder.state(from: input, now: created.addingTimeInterval(10))
+        XCTAssertEqual(atStart, repeated)
+        XCTAssertTrue(atStart.conversations[0].incompleteAttempts.isEmpty)
+
+        let afterExpiry = RemoteProjectionBuilder.state(from: input, now: created.addingTimeInterval(WebSendAttempt.replyWindow + 5))
+        XCTAssertEqual(afterExpiry.conversations[0].incompleteAttempts.count, 1)
+        XCTAssertEqual(afterExpiry.conversations[0].incompleteAttempts.first?.agentID, nativeID.id)
+
+        let targetID = input.comparisons[1].id
+        input.webHistories[targetID]?[.claude, default: []].append(WebPageMessage(id: "extra-1", role: "assistant", text: "Fresh cached delta"))
+        let updated = RemoteProjectionBuilder.state(from: input, now: created.addingTimeInterval(10))
+        XCTAssertEqual(updated.turns.count, atStart.turns.count + 1)
+        XCTAssertEqual(updated.turns.filter { $0.conversationID == targetID }.last?.text, "Fresh cached delta")
+
+        input.comparisons.removeLast()
+        let shrunk = RemoteProjectionBuilder.state(from: input, now: created.addingTimeInterval(10))
+        XCTAssertEqual(shrunk.conversations.count, 2)
+    }
+
     func testBenchmarkWantsReload5Lists5OpenItems() async throws {
         let service = makeSimulatedWantService(delay: .milliseconds(50), listCount: 5)
         let openItemIDs = Set((0..<5).map { "itm_\($0)_0" })

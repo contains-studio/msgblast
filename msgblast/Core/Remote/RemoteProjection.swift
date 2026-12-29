@@ -200,9 +200,8 @@ public enum RemoteProjectionBuilder {
         return files
     }
 
-    public static func state(from input: RemoteProjectionInput) -> RemoteProjectionState {
+    public static func state(from input: RemoteProjectionInput, now: Date = Date()) -> RemoteProjectionState {
         PerformanceTrace.shared.measure(.projectionBuild, itemCount: { $0.turns.count }) {
-            let now = Date()
             let projected = projectComparisons(from: input, now: now)
             return assembleSnapshot(from: input, entries: projected)
         }
