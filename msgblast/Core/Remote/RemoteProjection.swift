@@ -112,12 +112,14 @@ public enum RemoteProjectionBuilder {
     }
 
     public static func state(from input: RemoteProjectionInput) -> RemoteProjectionState {
-        var conversations: [RemoteConversation] = [], turns: [RemoteTurn] = [], attempts: [RemoteAttempt] = []
-        for comparison in input.comparisons {
-            conversations.append(conversation(comparison, input: input, turns: &turns, attempts: &attempts))
+        PerformanceTrace.shared.measure(.projectionBuild, itemCount: { $0.turns.count }) {
+            var conversations: [RemoteConversation] = [], turns: [RemoteTurn] = [], attempts: [RemoteAttempt] = []
+            for comparison in input.comparisons {
+                conversations.append(conversation(comparison, input: input, turns: &turns, attempts: &attempts))
+            }
+            return RemoteProjectionState(macStatus: input.macStatus, grid: RemoteGrid(visibleAgentIDs: input.gridAgentIDs), agents: input.agents,
+                                         conversations: conversations, turns: turns, attempts: attempts)
         }
-        return RemoteProjectionState(macStatus: input.macStatus, grid: RemoteGrid(visibleAgentIDs: input.gridAgentIDs), agents: input.agents,
-                                     conversations: conversations, turns: turns, attempts: attempts)
     }
 
     /// Projects one comparison: appends its turns and attempts and returns its conversation.
@@ -288,7 +290,9 @@ public final class RemoteChangeJournal {
 
     @discardableResult
     public func apply(_ next: RemoteProjectionState) -> [RemoteEvent] {
-        let changes = Self.diff(from: state, to: next)
+        let changes = PerformanceTrace.shared.measure(.projectionDiff, itemCount: next.turns.count) {
+            Self.diff(from: state, to: next)
+        }
         state = next
         let events = changes.map { change -> RemoteEvent in seq += 1; return RemoteEvent(seq: seq, change: change) }
         history += events

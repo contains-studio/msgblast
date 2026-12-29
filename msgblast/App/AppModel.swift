@@ -746,49 +746,71 @@ final class AppModel: ObservableObject {
                 if demo && state.comparisons[i].members[j].submission == .submitted { scheduleDemoReply(id, memberID: member.id) }
                 continue
             }
-            var attempted = false
-            do {
-                try validate(member.chat)
-                let baseline = try latest(member.chat).map(\.id).max() ?? 0
-                if demo && demoFailureOnce && j == state.comparisons[i].members.count - 1 {
-                    demoFailureOnce = false
-                    throw AppFailure.blocked("Simulated failure before submission. This fixture recipient can safely be retried.")
-                }
-                state.comparisons[i].members[j].baseline = baseline
-                state.comparisons[i].members[j].attemptedAt = Date()
-                state.comparisons[i].members[j].submission = .sending
-                state.comparisons[i].members[j].error = nil
-                try save()
-                attempted = true
-                if demo { appendDemo(state.comparisons[i].prompt, chat: member.chat, outgoing: true) }
-                else { try await MessageSender().send(state.comparisons[i].prompt, to: member.chat) }
-                state.comparisons[i].members[j].submission = .submitted
-                try save()
-                // Keep submitted status even when the record takes time to appear. No automatic resend.
-                for _ in 0..<6 {
-                    let fresh = try latest(member.chat)
-                    let candidates = fresh.filter { $0.id > baseline && $0.outgoing && $0.text == state.comparisons[i].prompt }
-                    if candidates.count == 1, let found = candidates.first {
-                        state.comparisons[i].members[j].anchor = Anchor(rowID: found.id, guid: found.guid)
-                        messages[member.chat.id] = fresh
-                        break
-                    }
-                    if candidates.count > 1 { state.comparisons[i].members[j].error = "Multiple matching outgoing records. Anchor is ambiguous; no resend."; break }
-                    try await Task.sleep(for: .milliseconds(500))
-                }
-                if state.comparisons[i].members[j].anchor == nil { state.comparisons[i].members[j].error = "Submitted, awaiting an unambiguous history anchor. Refresh to reconcile." }
-                try save()
-                if demo { scheduleDemoReply(id, memberID: member.id) }
-            } catch {
-                state.comparisons[i].members[j].submission = Submission.failure(afterAttempt: attempted, error: error)
-                state.comparisons[i].members[j].error = error.localizedDescription
-                persist()
-            }
+            await submitPlainMember(comparisonID: id, comparisonIndex: i, memberIndex: j)
         }
         if !telemetryManagedExternally {
             let submitted = state.comparisons[i].members.filter { $0.submission == .submitted && !previouslySubmitted.contains($0.id) }.count
             if submitted > 0 { recordMessageSubmission(kind: .shared, recipientCount: submitted, started: telemetryStarted, logicalID: id) }
             else { recordOperation(.send, success: false, started: telemetryStarted) }
+        }
+    }
+    private func submitPlainMember(comparisonID id: UUID, comparisonIndex i: Int, memberIndex j: Int) async {
+        let member = state.comparisons[i].members[j]
+        var attempted = false
+        do {
+            let baseline = try preparePlainMember(comparisonIndex: i, memberIndex: j, member: member)
+            attempted = true
+            try await dispatchPlainMember(prompt: state.comparisons[i].prompt, chat: member.chat)
+            state.comparisons[i].members[j].submission = .submitted
+            try save()
+            try await awaitAnchor(comparisonIndex: i, memberIndex: j, chat: member.chat, baseline: baseline)
+            try save()
+            if demo { scheduleDemoReply(id, memberID: member.id) }
+        } catch {
+            state.comparisons[i].members[j].submission = Submission.failure(afterAttempt: attempted, error: error)
+            state.comparisons[i].members[j].error = error.localizedDescription
+            persist()
+        }
+    }
+    private func preparePlainMember(comparisonIndex i: Int, memberIndex j: Int, member: Member) throws -> Int64 {
+        try PerformanceTrace.shared.measure(.sendPrepare, itemCount: 1) {
+            try validate(member.chat)
+            let baseline = try latest(member.chat).map(\.id).max() ?? 0
+            if demo && demoFailureOnce && j == state.comparisons[i].members.count - 1 {
+                demoFailureOnce = false
+                throw AppFailure.blocked("Simulated failure before submission. This fixture recipient can safely be retried.")
+            }
+            state.comparisons[i].members[j].baseline = baseline
+            state.comparisons[i].members[j].attemptedAt = Date()
+            state.comparisons[i].members[j].submission = .sending
+            state.comparisons[i].members[j].error = nil
+            try save()
+            return baseline
+        }
+    }
+    private func dispatchPlainMember(prompt: String, chat: Chat) async throws {
+        try await PerformanceTrace.shared.measureAsync(.sendSubmit, itemCount: 1) {
+            if demo { appendDemo(prompt, chat: chat, outgoing: true) }
+            else { try await MessageSender().send(prompt, to: chat) }
+        }
+    }
+    private func awaitAnchor(comparisonIndex i: Int, memberIndex j: Int, chat: Chat, baseline: Int64) async throws {
+        // Keep submitted status even when the record takes time to appear. No automatic resend.
+        try await PerformanceTrace.shared.measureAsync(.sendAnchor, itemCount: 1) {
+            for _ in 0..<6 {
+                let fresh = try latest(chat)
+                let candidates = fresh.filter { $0.id > baseline && $0.outgoing && $0.text == state.comparisons[i].prompt }
+                if candidates.count == 1, let found = candidates.first {
+                    state.comparisons[i].members[j].anchor = Anchor(rowID: found.id, guid: found.guid)
+                    messages[chat.id] = fresh
+                    break
+                }
+                if candidates.count > 1 { state.comparisons[i].members[j].error = "Multiple matching outgoing records. Anchor is ambiguous; no resend."; break }
+                try await Task.sleep(for: .milliseconds(500))
+            }
+            if state.comparisons[i].members[j].anchor == nil {
+                state.comparisons[i].members[j].error = "Submitted, awaiting an unambiguous history anchor. Refresh to reconcile."
+            }
         }
     }
     func reconcile() throws {

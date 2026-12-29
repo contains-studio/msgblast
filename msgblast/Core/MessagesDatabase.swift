@@ -48,28 +48,35 @@ public final class MessagesDatabase {
         }
     }
     public func chats() throws -> [Chat] {
-        let title = chatColumns.contains("display_name") ? "c.display_name" : "NULL"
-        let service = chatColumns.contains("service_name") ? "COALESCE(NULLIF(c.service_name,''),h.service,'')" : "COALESCE(h.service,'')"
-        // Positive Business evidence only; names and phone numbers are not identities.
-        let business = columns.contains("balloon_bundle_id")
-            ? "MAX(CASE WHEN m.balloon_bundle_id='com.apple.icloud.apps.messages.business.extension' OR m.balloon_bundle_id LIKE '%:com.apple.icloud.apps.messages.business.extension' THEN 1 ELSE 0 END)"
-            : "0"
-        let sql = """
-        SELECT c.guid AS guid,CASE WHEN COUNT(DISTINCT ch.handle_id)=1 THEN COALESCE(h.id,'') ELSE '' END AS handle,COUNT(DISTINCT ch.handle_id) AS participants,
-        COALESCE(MAX(m.date),0) AS activity,\(service) AS service,\(title) AS title,\(business) AS business
-        FROM chat c LEFT JOIN chat_handle_join ch ON ch.chat_id=c.ROWID
-        LEFT JOIN handle h ON h.ROWID=ch.handle_id
-        LEFT JOIN chat_message_join cm ON cm.chat_id=c.ROWID LEFT JOIN message m ON m.ROWID=cm.message_id
-        GROUP BY c.ROWID HAVING COUNT(cm.message_id)>0 AND ((COUNT(DISTINCT ch.handle_id)=1 AND \(service)='iMessage') OR \(business)=1)
-        """
-        return try rows(sql).compactMap { row in
-            guard let guid = row["guid"], let address = row["handle"] else { return nil }
-            return Chat(id: guid, handle: address, lastActivity: Int64(row["activity"] ?? "0") ?? 0,
-                        participantCount: Int(row["participants"] ?? "0") ?? 0, service: row["service"] ?? "",
-                        displayName: row["title"], businessConversation: row["business"] == "1" ? true : nil)
+        try PerformanceTrace.shared.measure(.sqliteChats, itemCount: \.count) {
+            let title = chatColumns.contains("display_name") ? "c.display_name" : "NULL"
+            let service = chatColumns.contains("service_name") ? "COALESCE(NULLIF(c.service_name,''),h.service,'')" : "COALESCE(h.service,'')"
+            // Positive Business evidence only; names and phone numbers are not identities.
+            let business = columns.contains("balloon_bundle_id")
+                ? "MAX(CASE WHEN m.balloon_bundle_id='com.apple.icloud.apps.messages.business.extension' OR m.balloon_bundle_id LIKE '%:com.apple.icloud.apps.messages.business.extension' THEN 1 ELSE 0 END)"
+                : "0"
+            let sql = """
+            SELECT c.guid AS guid,CASE WHEN COUNT(DISTINCT ch.handle_id)=1 THEN COALESCE(h.id,'') ELSE '' END AS handle,COUNT(DISTINCT ch.handle_id) AS participants,
+            COALESCE(MAX(m.date),0) AS activity,\(service) AS service,\(title) AS title,\(business) AS business
+            FROM chat c LEFT JOIN chat_handle_join ch ON ch.chat_id=c.ROWID
+            LEFT JOIN handle h ON h.ROWID=ch.handle_id
+            LEFT JOIN chat_message_join cm ON cm.chat_id=c.ROWID LEFT JOIN message m ON m.ROWID=cm.message_id
+            GROUP BY c.ROWID HAVING COUNT(cm.message_id)>0 AND ((COUNT(DISTINCT ch.handle_id)=1 AND \(service)='iMessage') OR \(business)=1)
+            """
+            return try rows(sql).compactMap { row in
+                guard let guid = row["guid"], let address = row["handle"] else { return nil }
+                return Chat(id: guid, handle: address, lastActivity: Int64(row["activity"] ?? "0") ?? 0,
+                            participantCount: Int(row["participants"] ?? "0") ?? 0, service: row["service"] ?? "",
+                            displayName: row["title"], businessConversation: row["business"] == "1" ? true : nil)
+            }
         }
     }
     public func messages(chatID: String, after: Int64 = 0) throws -> [Message] {
+        try PerformanceTrace.shared.measure(.sqliteMessages, itemCount: \.count) {
+            try loadMessages(chatID: chatID, after: after)
+        }
+    }
+    private func loadMessages(chatID: String, after: Int64) throws -> [Message] {
         let threadColumn = columns.contains("thread_originator_guid") ? "m.thread_originator_guid" : "NULL"
         let type = columns.contains("associated_message_type") ? "COALESCE(m.associated_message_type,0)" : "0"
         let target = columns.contains("associated_message_guid") ? "m.associated_message_guid" : "NULL"
@@ -87,28 +94,33 @@ public final class MessagesDatabase {
         let records = try rows(sql, values: [chatID, String(after)])
         let files = try attachments(chatID: chatID, after: after)
         let business = try businessPayloads(chatID: chatID, after: after)
-        var messages = records.compactMap { row -> Message? in
-            let type = Int(row["reaction_type"] ?? "0") ?? 0
-            guard !(2000...3999).contains(type) else { return nil }
-            guard let id = Int64(row["rowid"] ?? ""), let guid = row["guid"] else { return nil }
-            let reply = row["reply"].flatMap { $0.isEmpty ? nil : $0 }
-            let attachments = files[id] ?? []
-            let body = row["text"]?.replacingOccurrences(of: "\u{FFFC}", with: "")
-            let payload = business[id]
-            let text: String
-            if let payload, body == nil || body?.isEmpty == true { text = payload.title }
-            else { text = body ?? (attachments.isEmpty ? "[Message body unavailable · view in Messages]" : "") }
-            let outgoing = row["is_from_me"] == "1"
-            let delivery: MessageDelivery
-            if outgoing, let error = row["delivery_error"].flatMap(Int64.init), error != 0 {
-                delivery = .failed
-            } else if outgoing, row["delivered"] == "1" {
-                delivery = .delivered
-            } else {
-                delivery = .unknown
-            }
-            return Message(id: id, guid: guid, chatID: chatID, text: text, outgoing: outgoing, replyTo: reply, date: messageDate(row["date"]), attachments: attachments, delivery: delivery, businessPayload: payload)
+        var messages = records.compactMap { decodeMessageRow($0, chatID: chatID, files: files, business: business) }
+        applyReactionRows(records, to: &messages)
+        return messages
+    }
+    private func decodeMessageRow(_ row: [String: String], chatID: String, files: [Int64: [MessageAttachment]], business: [Int64: BusinessMessagePayload]) -> Message? {
+        let type = Int(row["reaction_type"] ?? "0") ?? 0
+        guard !(2000...3999).contains(type) else { return nil }
+        guard let id = Int64(row["rowid"] ?? ""), let guid = row["guid"] else { return nil }
+        let reply = row["reply"].flatMap { $0.isEmpty ? nil : $0 }
+        let attachments = files[id] ?? []
+        let body = row["text"]?.replacingOccurrences(of: "\u{FFFC}", with: "")
+        let payload = business[id]
+        let text: String
+        if let payload, body == nil || body?.isEmpty == true { text = payload.title }
+        else { text = body ?? (attachments.isEmpty ? "[Message body unavailable · view in Messages]" : "") }
+        let outgoing = row["is_from_me"] == "1"
+        let delivery: MessageDelivery
+        if outgoing, let error = row["delivery_error"].flatMap(Int64.init), error != 0 {
+            delivery = .failed
+        } else if outgoing, row["delivered"] == "1" {
+            delivery = .delivered
+        } else {
+            delivery = .unknown
         }
+        return Message(id: id, guid: guid, chatID: chatID, text: text, outgoing: outgoing, replyTo: reply, date: messageDate(row["date"]), attachments: attachments, delivery: delivery, businessPayload: payload)
+    }
+    private func applyReactionRows(_ records: [[String: String]], to messages: inout [Message]) {
         let indices = Dictionary(messages.enumerated().map { ($0.element.guid, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let standard = ["❤️", "👍", "👎", "😂", "‼️", "❓"]
         // Sync may insert an older event later. Fold reactions in event order, not insertion order.
@@ -144,7 +156,6 @@ public final class MessagesDatabase {
                 messages[index].reactions.append(MessageReaction(id: key, emoji: symbol, outgoing: outgoing))
             }
         }
-        return messages
     }
     private func businessPayloads(chatID: String, after: Int64) throws -> [Int64: BusinessMessagePayload] {
         guard columns.contains("payload_data"), columns.contains("balloon_bundle_id") else { return [:] }
