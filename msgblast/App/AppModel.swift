@@ -333,22 +333,20 @@ final class AppModel: ObservableObject {
                 if case .loaded(let snapshot) = result { try self.applyDatabaseSnapshot(snapshot) }
             } catch {
                 guard !self.busy, !self.demo, self.refreshGeneration == generation else { return }
-                self.databaseAvailable = false
-                self.databaseStatus = error.localizedDescription
                 self.database = nil
                 self.lastDataVersion = nil
-                self.accessGuide.observeHistory(available: false)
+                self.refresh()
             }
         }
     }
     private func comparisonChatStarts() -> [String: Int64] {
-        var starts: [String: Int64] = [:]
-        for member in state.comparisons.flatMap(\.members) {
-            let row = member.anchor?.rowID ?? 0
-            if let existing = starts[member.chat.id] { starts[member.chat.id] = min(existing, row) }
-            else { starts[member.chat.id] = row }
+        let members = state.comparisons.flatMap(\.members)
+        var anchored: [String: Int64] = [:]
+        for member in members {
+            guard let row = member.anchor?.rowID else { continue }
+            anchored[member.chat.id] = min(anchored[member.chat.id] ?? row, row)
         }
-        return starts
+        return Dictionary(Set(members.map(\.chat.id)).map { ($0, anchored[$0] ?? 0) }, uniquingKeysWith: { first, _ in first })
     }
     private func applyDatabaseSnapshot(_ snapshot: MessagesHistoryLoader.Snapshot) throws {
         database = snapshot.database
