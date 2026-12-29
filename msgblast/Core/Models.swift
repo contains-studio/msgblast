@@ -1,4 +1,113 @@
 import Foundation
+import os
+
+private enum LinkPreviewDetector {
+    private final class Holder: @unchecked Sendable {
+        let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+    }
+    private static let lock = OSAllocatedUnfairLock(initialState: Holder())
+    private static let trailingPunct: Set<UInt8> = [0x2E, 0x2C, 0x3B, 0x3A, 0x21, 0x3F, 0x29, 0x5D, 0x7D, 0x22, 0x27, 0x3E]
+    private static let disallowedChars: Set<UInt8> = [0x28, 0x29, 0x5B, 0x5D, 0x3C, 0x3E, 0x22, 0x27]
+
+    static func firstWebLink(in text: String) -> (url: URL, range: Range<String.Index>)? {
+        switch fastScan(text) {
+        case .found(let url, let range): return (url, range)
+        case .none: return nil
+        case .needsDetector: return detectWithDataDetector(in: text)
+        }
+    }
+
+    private enum FastScanResult { case found(URL, Range<String.Index>), none, needsDetector }
+    private enum TokenScan { case found(URL), needsDetector, skip }
+
+    private static func fastScan(_ text: String) -> FastScanResult {
+        let utf8 = text.utf8
+        for byte in utf8 where byte >= 0x80 { return .needsDetector }
+        var index = utf8.startIndex
+        let end = utf8.endIndex
+        while index < end {
+            while index < end, isASCIIWhitespace(utf8[index]) { utf8.formIndex(after: &index) }
+            guard index < end else { break }
+            let tokenStart = index
+            while index < end, !isASCIIWhitespace(utf8[index]) { utf8.formIndex(after: &index) }
+            switch classifyToken(utf8[tokenStart..<index], in: text) {
+            case .found(let url): return .found(url, tokenStart..<index)
+            case .needsDetector: return .needsDetector
+            case .skip: continue
+            }
+        }
+        return .none
+    }
+
+    private static func classifyToken(_ slice: String.UTF8View.SubSequence, in text: String) -> TokenScan {
+        guard let first = slice.first else { return .skip }
+        if (first == 0x68 || first == 0x48), startsWithHTTP(slice) {
+            guard isCleanURLSlice(slice),
+                  let url = URL(string: String(text[slice.startIndex..<slice.endIndex])),
+                  let host = url.host, host.contains(".") else { return .needsDetector }
+            return .found(url)
+        }
+        if (first == 0x6D || first == 0x4D), startsWithMailto(slice) { return .skip }
+        var hasAt = false, hasColon = false, hasDot = false
+        for byte in slice {
+            if byte == 0x40 { hasAt = true }
+            else if byte == 0x3A { hasColon = true }
+            else if byte == 0x2E { hasDot = true }
+        }
+        if hasAt && !hasColon { return .skip }
+        if hasColon || (hasDot && hasDomainDot(slice)) { return .needsDetector }
+        return .skip
+    }
+
+    private static func startsWithHTTP(_ slice: String.UTF8View.SubSequence) -> Bool {
+        let prefix = slice.prefix(8)
+        let lower = prefix.map { ($0 >= 0x41 && $0 <= 0x5A) ? $0 + 32 : $0 }
+        return lower.starts(with: [0x68, 0x74, 0x74, 0x70, 0x73, 0x3A, 0x2F, 0x2F]) ||
+               lower.starts(with: [0x68, 0x74, 0x74, 0x70, 0x3A, 0x2F, 0x2F])
+    }
+
+    private static func startsWithMailto(_ slice: String.UTF8View.SubSequence) -> Bool {
+        let lower = slice.prefix(7).map { ($0 >= 0x41 && $0 <= 0x5A) ? $0 + 32 : $0 }
+        return lower == [0x6D, 0x61, 0x69, 0x6C, 0x74, 0x6F, 0x3A]
+    }
+
+    private static func isCleanURLSlice(_ slice: String.UTF8View.SubSequence) -> Bool {
+        guard let last = slice.last, !trailingPunct.contains(last) else { return false }
+        for byte in slice where disallowedChars.contains(byte) { return false }
+        return true
+    }
+
+    private static func hasDomainDot(_ slice: String.UTF8View.SubSequence) -> Bool {
+        guard slice.count >= 3 else { return false }
+        var prev: UInt8 = 0
+        var sawDotAfterAlnum = false
+        for byte in slice {
+            if sawDotAfterAlnum && isASCIIAlpha(byte) { return true }
+            sawDotAfterAlnum = (byte == 0x2E && isASCIIAlphaNum(prev))
+            prev = byte
+        }
+        return false
+    }
+
+    private static func isASCIIWhitespace(_ b: UInt8) -> Bool { b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D }
+    private static func isASCIIAlpha(_ b: UInt8) -> Bool { (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) }
+    private static func isASCIIAlphaNum(_ b: UInt8) -> Bool { isASCIIAlpha(b) || (b >= 0x30 && b <= 0x39) }
+
+    private static func detectWithDataDetector(in text: String) -> (url: URL, range: Range<String.Index>)? {
+        lock.withLock { holder in
+            guard let detector = holder.detector else { return nil }
+            var found: (URL, Range<String.Index>)?
+            detector.enumerateMatches(in: text, options: [], range: NSRange(text.startIndex..., in: text)) { match, _, stop in
+                guard let match, let url = match.url,
+                      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                      let range = Range(match.range, in: text) else { return }
+                found = (url, range)
+                stop.pointee = true
+            }
+            return found
+        }
+    }
+}
 
 public struct Chat: Codable, Identifiable, Hashable, Sendable {
     public var id: String
@@ -116,10 +225,7 @@ public struct Message: Identifiable, Hashable, Sendable {
     public var delivery: MessageDelivery
     public var businessPayload: BusinessMessagePayload?
     public var linkPreview: (url: URL, remainingText: String)? {
-        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return nil }
-        guard let match = detector.matches(in: text, range: NSRange(text.startIndex..., in: text))
-            .first(where: { ["http", "https"].contains($0.url?.scheme?.lowercased() ?? "") }),
-              let url = match.url, let range = Range(match.range, in: text) else { return nil }
+        guard let (url, range) = LinkPreviewDetector.firstWebLink(in: text) else { return nil }
         var body = text
         body.removeSubrange(range)
         return (url, body.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -166,7 +272,7 @@ public struct Member: Codable, Identifiable, Hashable, Sendable {
         baseline = payload.parts.first?.baseline; attemptedAt = payload.parts.first?.attemptedAt
     }
 }
-public struct FollowUp: Codable, Identifiable, Sendable {
+public struct FollowUp: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID()
     public var text: String
     public var sharedWithAll: Bool?
