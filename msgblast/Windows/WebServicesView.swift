@@ -255,10 +255,9 @@ struct AgentsWorkspaceView: View {
                     ForEach(model.recipientMessageAgents(for: nativeComparison)) { agent in
                         recipient(agent.name, selected: model.state.selection.contains(agent.id)) {
                             if let comparison = nativeComparison, !comparison.members.contains(where: { $0.id == agent.id }) {
-                                guard !model.webBroadcastBusy else { return }
-                                model.webBroadcastBusy = true
+                                guard let lease = model.beginDirectSend() else { return }
                                 Task { @MainActor in
-                                    defer { model.webBroadcastBusy = false }
+                                    defer { model.finishDirectSend(lease) }
                                     await model.addAgent(agent, to: comparison.id)
                                 }
                             } else { hiddenMembers.remove(agent.id); toggle(agent.id) }
@@ -307,13 +306,12 @@ struct AgentsWorkspaceView: View {
             web.toggle(session)
             return
         }
-        guard !model.webBroadcastBusy else { return }
+        guard let lease = model.beginDirectSend() else { return }
         requestedAgents.insert(session.id)
-        model.webBroadcastBusy = true
         web.select(session, selected: true)
         if !session.provider.usesNativeConversation { session.connect() }
         Task { @MainActor in
-            defer { model.webBroadcastBusy = false }
+            defer { model.finishDirectSend(lease) }
             _ = await model.joinWebAgent(session, comparisonID: comparison.id)
         }
     }
@@ -345,10 +343,10 @@ struct AgentsWorkspaceView: View {
                                         draft: model.state.draft, attachments: attachments, currentDraft: { model.state.draft },
                                         shouldClearDraft: { model.sharedDraftRevision.value == submittedDraftRevision },
                                         clearDraft: { model.setSharedDraft("") })
-        guard let broadcast = model.beginSharedSend(request) else { return }
+        guard let lease = model.beginSharedSend(request) else { return }
         showingComparison = true
         Task { @MainActor in
-            if case .signInRequired(let needsSignIn) = await model.sendShared(request, broadcast: broadcast) {
+            if case .signInRequired(let needsSignIn) = await model.sendShared(request, lease: lease) {
                 signInProviders = needsSignIn
                 showingConnectionIntro = true
             }
@@ -358,13 +356,11 @@ struct AgentsWorkspaceView: View {
     private func sendDirect(_ text: String, to session: WebAgentSession) {
         guard nativeComparison?.endedAt == nil else { return }
         let independent = canReplyWhileBroadcasting(to: session)
-        guard (!model.webBroadcastBusy || independent), (!busy || independent), session.isEnabled, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard (!busy || independent), session.isEnabled, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let existingID = nativeComparison?.id
-        if independent {
-            guard model.beginIndependentNativeReply() else { return }
-        } else { model.webBroadcastBusy = true }
+        guard let lease = model.beginDirectSend(independent: independent) else { return }
         Task { @MainActor in
-            _ = await model.sendDirect(text, to: session, existingID: existingID, independent: independent) { showingComparison = true }
+            _ = await model.sendDirect(text, to: session, existingID: existingID, lease: lease) { showingComparison = true }
         }
     }
 }

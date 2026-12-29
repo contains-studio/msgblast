@@ -592,53 +592,17 @@ private final class FeedbackWindowProtocol: URLProtocol, @unchecked Sendable {
         precondition(quickModel.requestNewBlast(agent: quickCLI.id.gridID))
         precondition(quickModel.webAgents.selected.map(\.id) == [quickCLI.id])
         let request = quickModel.newBlastRequest
-        quickModel.webBroadcastBusy = true
+        let quickLease = quickModel.beginDirectSend()!
         precondition(!quickModel.requestNewBlast(agent: .messages(quickContact.id)))
         precondition(quickModel.newBlastRequest == request)
-        quickModel.webBroadcastBusy = false
+        quickModel.finishDirectSend(quickLease)
         precondition(quickModel.state.draft == quickDraft)
         precondition(quickModel.state.comparisons.isEmpty)
         precondition(quickModel.webAgents.sessions.allSatisfy { $0.state.attempts.isEmpty })
         quickModel.timer?.invalidate()
         await quickModel.webAgents.cancelAndWait()
         print("PASS: quick access excludes hidden agents and selects grid Messages, a named website copy, and CLI exclusively; preserves drafts/selections and blocks during sends without submitting.")
-        let browseModel = AppModel()
-        let browseA = await browseModel.prepareWebComparison("First chat", recipientIDs: [], agents: [.init(provider: .wabi)])!
-        browseModel.setSharedDraft("First chat draft")
-        let browseB = await browseModel.prepareWebComparison("Second chat", recipientIDs: [], agents: [.init(provider: .wabi)])!
-        browseModel.setSharedDraft("Second chat draft")
-        let browseBroadcast = browseModel.beginSharedWebBroadcast(nativeOnly: true, comparisonID: browseB)!
-        browseModel.openWebComparison(browseA, present: false)
-        precondition(browseModel.webAgents.comparisonID == browseB, "Input handoff must finish before switching")
-        browseModel.finishSharedWebInputs(browseBroadcast)
-        precondition(!browseModel.requestNewBlast(), "An unconfirmed submission still owns its draft")
-        browseModel.confirmSharedWebSubmission(browseBroadcast)
-        browseModel.openWebComparison(browseA, present: false)
-        precondition(browseModel.webAgents.comparisonID == browseA && browseModel.state.draft == "First chat draft")
-        precondition(!browseModel.requestNewBlast(agent: .web(.wabi)), "Quick chat cannot navigate a busy app")
-        precondition(browseModel.requestNewBlast())
-        browseModel.setSharedDraft("New chat draft")
-        let secondBroadcast = browseModel.beginSharedWebBroadcast(nativeOnly: true)!
-        let secondComparison = await browseModel.prepareWebComparison("New independent chat", recipientIDs: [], agents: [.init(provider: .claudeApp)])!
-        precondition(browseModel.bindSharedWebBroadcast(secondBroadcast, to: secondComparison))
-        precondition(!browseModel.requestNewBlast(), "The new broadcast owns input until it is handed off")
-        browseModel.finishSharedWebBroadcast(browseBroadcast)
-        precondition(browseModel.webBroadcastBusy && !browseModel.requestNewBlast(), "An older completion must not unlock the new broadcast")
-        browseModel.finishSharedWebInputs(browseBroadcast)
-        browseModel.confirmSharedWebSubmission(browseBroadcast)
-        precondition(!browseModel.requestNewBlast(), "Stale callbacks cannot release the new broadcast")
-        browseModel.finishSharedWebInputs(secondBroadcast)
-        browseModel.confirmSharedWebSubmission(secondBroadcast)
-        precondition(browseModel.webBroadcastReplyGate.canBrowseWhileWaiting)
-        browseModel.finishSharedWebBroadcast(secondBroadcast)
-        precondition(browseModel.webAgents.comparisonID == secondComparison && browseModel.state.draft == "New chat draft")
-        browseModel.openWebComparison(browseB, present: false)
-        precondition(browseModel.state.draft == "Second chat draft")
-        let browseSaved = try browseModel.local.load()
-        precondition(browseSaved.workspaceDrafts?[browseA.uuidString] == "First chat draft")
-        browseModel.timer?.invalidate()
-        await browseModel.webAgents.cancelAndWait()
-        print("PASS: actual AppModel permits independent broadcasts after native input and confirmation, isolates completion callbacks, and retains each workspace draft.")
+        try await runSendLeaseChecks()
         let independentMessages = AppModel()
         let oldAppComparison = await independentMessages.prepareWebComparison("Earlier app prompt", recipientIDs: [], agents: [.init(provider: .wabi)])!
         let oldAppBroadcast = independentMessages.beginSharedWebBroadcast(nativeOnly: true, comparisonID: oldAppComparison)!
@@ -821,13 +785,13 @@ private final class FeedbackWindowProtocol: URLProtocol, @unchecked Sendable {
         precondition(joined.followUps.first?.sharedWithAll == false)
         print("PASS: PR #27's private Messages pane entry point stays private with one original recipient; adding another agent sends only original + shared follow-up. Actual AppModel, isolated simulated Messages.")
 
-        model.webBroadcastBusy = true
+        let privacyBroadcast = model.beginSharedWebBroadcast()!
         model.state.comparisons[privacyIndex].privateDrafts[recipient.id.uuidString] = "Private draft during broadcast"
         let beforePrivate = model.comparison(privacyID)!.followUps.count
         await model.followUp(privacyID, only: recipient.id)
         precondition(model.comparison(privacyID)!.followUps.count == beforePrivate, "Private send must wait for the web broadcast to finish")
         precondition(model.comparison(privacyID)!.privateDrafts[recipient.id.uuidString] == "Private draft during broadcast")
-        model.webBroadcastBusy = false
+        model.finishSharedWebBroadcast(privacyBroadcast)
         model.state.selection = [recipient.id, newcomer.id]
         model.state.draft = "Chronology original"
         await model.start(recipientIDs: model.state.selection)
@@ -868,7 +832,7 @@ private final class FeedbackWindowProtocol: URLProtocol, @unchecked Sendable {
         let raceID = model.state.comparisons[0].id
         let raceIndex = model.index(raceID)!
         model.state.comparisons[raceIndex].webProviders = [.muse]
-        model.webBroadcastBusy = true
+        let raceBroadcast = model.beginSharedWebBroadcast(comparisonID: raceID)!
         let broadcastID = UUID()
         let gate = DelayedBroadcastGate()
         let delayed = await AgentBroadcast.send(draft: "Delayed shared ask", currentDraft: { "Delayed shared ask" }, clearDraft: {}, web: { text in
@@ -918,7 +882,7 @@ private final class FeedbackWindowProtocol: URLProtocol, @unchecked Sendable {
         precondition(delayed.web[.muse]?.status == .observed)
         model.state.comparisons[raceIndex].completeSharedBroadcast(followUpID: broadcastID, recipients: [recipient.id])
         precondition(model.comparison(raceID)!.followUps.last!.sharedWithAll == false)
-        model.webBroadcastBusy = false
+        model.finishSharedWebBroadcast(raceBroadcast)
         await model.followUp(raceID, only: recipient.id)
         await model.addAgent(third, to: raceID)
         let safe = model.comparison(raceID)!
@@ -1003,5 +967,79 @@ private final class FeedbackWindowProtocol: URLProtocol, @unchecked Sendable {
     private static func photoResource(_ name: String, in fixtureRoot: URL) throws -> Data {
         let root = fixtureRoot.deletingLastPathComponent().deletingLastPathComponent()
         return try Data(contentsOf: root.appendingPathComponent("msgblast/Resources/WebAgentIcons/\(name).jpg"))
+    }
+
+    @MainActor private static func runSendLeaseChecks() async throws {
+        try await runBrowseWhileWaitingLeaseChecks()
+        try await runDirectAndStaleLeaseChecks()
+    }
+
+    @MainActor private static func runBrowseWhileWaitingLeaseChecks() async throws {
+        let browseModel = AppModel()
+        let browseA = await browseModel.prepareWebComparison("First chat", recipientIDs: [], agents: [.init(provider: .wabi)])!
+        browseModel.setSharedDraft("First chat draft")
+        let browseB = await browseModel.prepareWebComparison("Second chat", recipientIDs: [], agents: [.init(provider: .wabi)])!
+        browseModel.setSharedDraft("Second chat draft")
+        let browseBroadcast = browseModel.beginSharedWebBroadcast(nativeOnly: true, comparisonID: browseB)!
+        browseModel.openWebComparison(browseA, present: false)
+        precondition(browseModel.webAgents.comparisonID == browseB, "Input handoff must finish before switching")
+        browseModel.finishSharedWebInputs(browseBroadcast)
+        precondition(!browseModel.requestNewBlast(), "An unconfirmed submission still owns its draft")
+        browseModel.confirmSharedWebSubmission(browseBroadcast)
+        browseModel.openWebComparison(browseA, present: false)
+        precondition(browseModel.webAgents.comparisonID == browseA && browseModel.state.draft == "First chat draft")
+        precondition(!browseModel.requestNewBlast(agent: .web(.wabi)), "Quick chat cannot navigate a busy app")
+        precondition(browseModel.requestNewBlast())
+        browseModel.setSharedDraft("New chat draft")
+        let secondBroadcast = browseModel.beginSharedWebBroadcast(nativeOnly: true)!
+        let secondComparison = await browseModel.prepareWebComparison("New independent chat", recipientIDs: [], agents: [.init(provider: .claudeApp)])!
+        precondition(browseModel.bindSharedWebBroadcast(secondBroadcast, to: secondComparison))
+        precondition(!browseModel.requestNewBlast(), "The new broadcast owns input until it is handed off")
+        browseModel.finishSharedWebBroadcast(browseBroadcast)
+        precondition(browseModel.webBroadcastBusy && !browseModel.requestNewBlast(), "An older completion must not unlock the new broadcast")
+        browseModel.finishSharedWebInputs(browseBroadcast)
+        browseModel.confirmSharedWebSubmission(browseBroadcast)
+        precondition(!browseModel.requestNewBlast(), "Stale callbacks cannot release the new broadcast")
+        browseModel.finishSharedWebInputs(secondBroadcast)
+        browseModel.confirmSharedWebSubmission(secondBroadcast)
+        precondition(browseModel.webBroadcastReplyGate.canBrowseWhileWaiting)
+        browseModel.finishSharedWebBroadcast(secondBroadcast)
+        precondition(browseModel.webAgents.comparisonID == secondComparison && browseModel.state.draft == "New chat draft")
+        browseModel.openWebComparison(browseB, present: false)
+        precondition(browseModel.state.draft == "Second chat draft")
+        let browseSaved = try browseModel.local.load()
+        precondition(browseSaved.workspaceDrafts?[browseA.uuidString] == "First chat draft")
+        browseModel.timer?.invalidate()
+        await browseModel.webAgents.cancelAndWait()
+        print("PASS: actual AppModel permits independent broadcasts after native input and confirmation, isolates completion callbacks, and retains each workspace draft.")
+    }
+
+    @MainActor private static func runDirectAndStaleLeaseChecks() async throws {
+        let model = AppModel()
+        let claude = model.webAgents.session(for: .init(provider: .claudeApp))!
+        claude.setEnabled(true)
+        await claude.connectDesktopConversation()
+        let directLease = model.beginDirectSend()!
+        precondition(model.webBroadcastBusy && model.beginDirectSend() == nil && model.beginSharedWebBroadcast() == nil)
+        let (directID, attempt) = await model.sendDirect("Direct leased prompt", to: claude, existingID: nil, interactive: false, lease: directLease)
+        precondition(directID != nil && attempt?.status == .observed && !model.webBroadcastBusy)
+        let staleDirect = await model.sendDirect("Must not resend", to: claude, existingID: directID, interactive: false, lease: directLease)
+        precondition(staleDirect.comparisonID == nil && staleDirect.attempt == nil && claude.state.attempts.count == 1)
+
+        let activeBroadcast = model.beginSharedWebBroadcast(nativeOnly: true, comparisonID: directID)!
+        precondition(model.beginDirectSend(independent: true) == nil)
+        model.finishSharedWebInputs(activeBroadcast)
+        let independentLease = model.beginDirectSend(independent: true)!
+        let (_, independentAttempt) = await model.sendDirect("Independent reply", to: claude, existingID: directID, interactive: false, lease: independentLease)
+        precondition(independentAttempt?.status == .observed && model.webBroadcastBusy, "Finishing an independent reply keeps the active broadcast owned")
+        model.finishSharedWebBroadcast(activeBroadcast)
+        precondition(!model.webBroadcastBusy)
+        let staleRequest = SharedSendRequest(sessions: [claude], recipients: [], existingID: directID, draft: "Stale shared", attachments: [], currentDraft: { "Stale shared" }, clearDraft: {}, interactive: false)
+        let staleOutcome = await model.sendShared(staleRequest, lease: activeBroadcast)
+        if case .stopped = staleOutcome {} else { preconditionFailure("Expected stale shared lease to stop without sending") }
+        precondition(claude.state.attempts.count == 2)
+        model.timer?.invalidate()
+        await model.webAgents.cancelAndWait()
+        print("PASS: actual AppModel enforces typed DirectSendLease and SharedBroadcastLease acquisition, releases slots on completion, and rejects stale leases without sending.")
     }
 }
