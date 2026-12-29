@@ -59,7 +59,7 @@ struct DecisionQueueView: View {
                 emptyState
             }
         }
-        .frame(minWidth: 480, idealWidth: 560, minHeight: 320, idealHeight: 390)
+        .frame(minWidth: 500, idealWidth: 560, minHeight: 370, idealHeight: 370)
         .focusable().focused($surfaceFocused).focusEffectDisabled()
         .onAppear { selectedID = items.first?.id; surfaceFocused = true }
         .onChange(of: items.map(\.id)) { _, ids in
@@ -186,7 +186,7 @@ struct DecisionQueueView: View {
 
     private func footer(for item: DecisionItem) -> some View {
         HStack(spacing: 12) {
-            Text(footerHints(for: item)).font(.caption).foregroundStyle(.secondary)
+            Text(footerHints(for: item)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             Spacer()
             if working { ProgressView().controlSize(.small) }
             Button(primaryLabel(for: item)) { runPrimaryAction(for: item) }
@@ -204,7 +204,7 @@ struct DecisionQueueView: View {
     private func footerHints(for item: DecisionItem) -> String {
         let count = item.optionTitles.count
         let choiceHint = count > 0 ? "1–\(min(count, 9)) choose · " : ""
-        return "↑↓ / j k move · \(choiceHint)↵ \(primaryLabel(for: item).lowercased()) · Esc close"
+        return "↑↓/jk · \(choiceHint)↵ \(primaryLabel(for: item).lowercased()) · Esc"
     }
 
     private func primaryLabel(for item: DecisionItem) -> String {
