@@ -1,26 +1,25 @@
 import AppKit
 import Combine
-import CryptoKit
 import WebKit
 
 @MainActor
 public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
-    @Published public private(set) var state = WebWorkspaceState()
-    @Published public private(set) var snapshot = WebPageSnapshot() { didSet { activePage?.snapshot = snapshot; rememberSharedTurns() } }
-    @Published public private(set) var runState: SessionRunState = .idle {
+    @Published public internal(set) var state = WebWorkspaceState()
+    @Published public internal(set) var snapshot = WebPageSnapshot() { didSet { activePage?.snapshot = snapshot; rememberSharedTurns() } }
+    @Published public internal(set) var runState: SessionRunState = .idle {
         didSet {
             if oldValue.isLoading != runState.isLoading {
                 activePage?.loading = runState.isLoading
             }
         }
     }
-    @Published public private(set) var connected = false
-    @Published public private(set) var desktopConnection: DesktopConnectionState = .initial
-    @Published public private(set) var storageState: SessionStorageState = .available
-    @Published public private(set) var error: String? { didSet { activePage?.error = error } }
-    @Published public private(set) var popup: WKWebView?
-    @Published public private(set) var popupURL = ""
-    @Published public private(set) var avatar: Data? { didSet { activePage?.avatar = avatar } }
+    @Published public internal(set) var connected = false
+    @Published public internal(set) var desktopConnection: DesktopConnectionState = .initial
+    @Published public internal(set) var storageState: SessionStorageState = .available
+    @Published public internal(set) var error: String? { didSet { activePage?.error = error } }
+    @Published public internal(set) var popup: WKWebView?
+    @Published public internal(set) var popupURL = ""
+    @Published public internal(set) var avatar: Data? { didSet { activePage?.avatar = avatar } }
     public var isSending: Bool { runState.isSending }
     public var loading: Bool { runState.isLoading }
     public var desktopReady: Bool { desktopConnection.isReady }
@@ -38,12 +37,12 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         return await body(lease)
     }
     // Account cookies are shared; DOM, navigation and receipt ownership belong to a comparison.
-    private lazy var websiteDataStore = fixture ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: state.sessionID)
-    private var pages: [String: WebConversationPage] = [:]
-    private var activePage: WebConversationPage?
+    lazy var websiteDataStore = fixture ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: state.sessionID)
+    var pages: [String: WebConversationPage] = [:]
+    var activePage: WebConversationPage?
     public var webView: WKWebView { currentPage().view }
-    private var fixtureBrowserSignInRequired = false
-    private var browserImportCookieBaseline: [HTTPCookie]?
+    var fixtureBrowserSignInRequired = false
+    var browserImportCookieBaseline: [HTTPCookie]?
     private func makePage(_ id: UUID?) -> WebConversationPage {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = websiteDataStore
@@ -239,52 +238,52 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         // observed failure needs a recovery action; stale readiness is normal.
         return nil
     }
-    @Published public private(set) var desktopInstallation = DesktopAppInstallation(url: nil, processID: nil)
-    @Published public private(set) var grokBotNames: [String] = []
-    @Published public private(set) var accountStatus: PersonalAgentAccountStatus = .unknown
-    private var installedAgent: InstalledPersonalAgent?
-    private var nativeRequest: Task<PersonalAgentReply, Error>?
-    private var desktopSendPressedAttempts: Set<UUID> = []
-    private let museApp: MuseAppConversation
-    private let claudeApp: ClaudeAppConversation
-    private let chatgptApp: ChatGPTAppConversation
-    private var chatgptKind: ChatGPTAppKind? { provider == .chatgptApp ? .chatgpt : provider == .dotsApp ? .dots : nil }
-    private let geminiApp: GeminiAppConversation
-    @Published public private(set) var geminiOptions = GeminiOptions()
-    private var geminiConfigurationError: String?
-    private let wabiApp: WabiAppConversation
-    private let desktopApps: DesktopAppInstallationClient
-    private let desktopDriver: DesktopAppConversation
-    private let handBackHost = DesktopHandBackHost()
-    private var grokBotCredentials: GrokBotCredentials?
-    private var grokBotConnectionReady: Bool?
-    private var grokBotReceiver: GrokBotCallbackReceiver?
-    private var grokBotTunnel: GrokBotTunnel?
-    private var grokBotReplyURL: URL?
-    @Published public private(set) var grokBotConnectionActivity: GrokBotConnectionActivity?
-    @Published public private(set) var grokBotNeedsKeychainRetry = false
-    @Published public private(set) var grokBotRemembersConnection = false
+    @Published public internal(set) var desktopInstallation = DesktopAppInstallation(url: nil, processID: nil)
+    @Published public internal(set) var grokBotNames: [String] = []
+    @Published public internal(set) var accountStatus: PersonalAgentAccountStatus = .unknown
+    var installedAgent: InstalledPersonalAgent?
+    var nativeRequest: Task<PersonalAgentReply, Error>?
+    var desktopSendPressedAttempts: Set<UUID> = []
+    let museApp: MuseAppConversation
+    let claudeApp: ClaudeAppConversation
+    let chatgptApp: ChatGPTAppConversation
+    var chatgptKind: ChatGPTAppKind? { provider == .chatgptApp ? .chatgpt : provider == .dotsApp ? .dots : nil }
+    let geminiApp: GeminiAppConversation
+    @Published public internal(set) var geminiOptions = GeminiOptions()
+    var geminiConfigurationError: String?
+    let wabiApp: WabiAppConversation
+    let desktopApps: DesktopAppInstallationClient
+    let desktopDriver: DesktopAppConversation
+    let handBackHost = DesktopHandBackHost()
+    var grokBotCredentials: GrokBotCredentials?
+    var grokBotConnectionReady: Bool?
+    var grokBotReceiver: GrokBotCallbackReceiver?
+    var grokBotTunnel: GrokBotTunnel?
+    var grokBotReplyURL: URL?
+    @Published public internal(set) var grokBotConnectionActivity: GrokBotConnectionActivity?
+    @Published public internal(set) var grokBotNeedsKeychainRetry = false
+    @Published public internal(set) var grokBotRemembersConnection = false
     public var configuringGrokBot: Bool { grokBotConnectionActivity != nil }
-    private var requestCancelled = false
-    private var nativeCancellationRequestedBeforeShutdown = false
+    var requestCancelled = false
+    var nativeCancellationRequestedBeforeShutdown = false
     public let fixture: Bool
-    private let storageURL: URL
-    private var poll: Task<Void, Never>?
-    private var nativeRecoveryPoll: Task<Void, Never>?
-    private var nativeRecoveryGeneration = UUID()
-    private var refreshing = false
-    private var flushingDrafts = false
-    private var navigationGeneration: Int { activePage?.generation ?? 0 }
-    private var comparisonGeneration = 0
-    private var readinessError: String? { get { activePage?.readinessError } set { currentPage().readinessError = newValue } }
-    private var receiptGenerations: [UUID: WebReceiptGeneration] = [:]
-    private var manualRecoveryScopes: [UUID: (comparison: Int, page: WebReceiptGeneration)] = [:]
-    private static let sharedDraftKey = "shared-account"
+    let storageURL: URL
+    var poll: Task<Void, Never>?
+    var nativeRecoveryPoll: Task<Void, Never>?
+    var nativeRecoveryGeneration = UUID()
+    var refreshing = false
+    var flushingDrafts = false
+    var navigationGeneration: Int { activePage?.generation ?? 0 }
+    var comparisonGeneration = 0
+    var readinessError: String? { get { activePage?.readinessError } set { currentPage().readinessError = newValue } }
+    var receiptGenerations: [UUID: WebReceiptGeneration] = [:]
+    var manualRecoveryScopes: [UUID: (comparison: Int, page: WebReceiptGeneration)] = [:]
+    static let sharedDraftKey = "shared-account"
     public let provider: WebProvider
     public let id: WebAgentID
     public var name: String { state.displayName ?? provider.name }
     public var isStorageAvailable: Bool { storageState.isAvailable }
-    private var script: WebPageScript { WebPageScript(provider: provider) }
+    var script: WebPageScript { WebPageScript(provider: provider) }
 
     private var defaultDesktopConversation: DesktopConversationBinding? {
         guard provider.isAvailableInBuild, let app = provider.desktopApp, app != .grokBot else { return nil }
@@ -902,18 +901,6 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
 
     public func closePopup() { popup = nil; popupURL = ""; Task { await refresh() } }
 
-    public func checkNativeAccount() async -> Bool {
-        guard provider.personalAgentProvider != nil, !shuttingDown else { return false }
-        connect()
-        // Finish any earlier status check, then request a current result.
-        while refreshing || loading {
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
-            guard !shuttingDown else { return false }
-        }
-        await refresh()
-        return !Task.isCancelled && !shuttingDown && !loading && snapshot.ready
-    }
-
     public func refresh() async {
         guard connected, let lease = runState.beginRefresh() else { return }
         await performRefresh(lease: lease)
@@ -929,15 +916,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             await refreshGrokBot(); return
         }
         if let localProvider = provider.personalAgentProvider {
-            guard !loading, !refreshing else { return }
-            refreshing = true; setLoading(true)
-            defer { refreshing = false; setLoading(false) }
-            if fixture { accountStatus = .subscription }
-            else {
-                installedAgent = await LocalPersonalAgent.discover().first { $0.provider == localProvider }
-                accountStatus = if let installedAgent { await LocalPersonalAgent.accountStatus(using: installedAgent) } else { .unknown }
-            }
-            updateNativeSnapshot()
+            await refreshLocalCLI(localProvider)
             return
         }
         await refresh(currentPage())
@@ -1837,7 +1816,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         updateNativeSnapshot()
     }
 
-    private func updateNativeSnapshot() {
+    func updateNativeSnapshot() {
         var fresh = snapshot
         fresh.messages = state.comparisonID.flatMap { state.localConversations[$0.uuidString] } ?? []
         fresh.draft = state.draft
@@ -1855,8 +1834,9 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             if fresh != snapshot { snapshot = fresh }
             return
         }
-        fresh.ready = isEnabled && !storageFailed && (fixture || (installedAgent != nil && [.subscription, .apiKey, .other].contains(accountStatus)))
-        fresh.reason = !isEnabled ? "Enable \(provider.name) in Settings to send." : installedAgent == nil && !fixture ? "Install \(provider.personalAgentProvider!.name), then sign in with your local account." : accountStatus.label
+        let localCLI = localCLISnapshotStatus()
+        fresh.ready = localCLI.ready
+        fresh.reason = localCLI.reason
         if fresh != snapshot { snapshot = fresh }
     }
 
@@ -1906,7 +1886,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         if !provider.usesNativeConversation { return state.hasUnresolvedSend(text) }
         return hasIncompleteNativeRequest(for: state.comparisonID)
     }
-    private func hasIncompleteNativeRequest(for id: UUID?) -> Bool {
+    func hasIncompleteNativeRequest(for id: UUID?) -> Bool {
         state.attempts.contains { (provider.desktopApp != nil || $0.comparisonID == id) && $0.status.isUnresolved }
     }
 
@@ -1925,10 +1905,6 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         if !shuttingDown { try? await saveBrowserDrafts() }
         beginShutdown()
         while provider.usesNativeConversation && isSending { try? await Task.sleep(for: .milliseconds(20)) }
-    }
-
-    func conversationWorkingDirectory(_ id: UUID) -> URL {
-        storageURL.deletingLastPathComponent().appendingPathComponent("local-conversations/\(provider.localConversationDirectoryName)/\(id.uuidString)", isDirectory: true)
     }
 
     private func hasUntrackedDesktopHistory(for comparison: UUID?) -> Bool {
@@ -2756,14 +2732,14 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         }
     }
 
-    private static func normalized(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
-    private func store(_ attempt: WebSendAttempt) throws {
+    static func normalized(_ text: String) -> String { text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+    func store(_ attempt: WebSendAttempt) throws {
         if let index = state.attempts.firstIndex(where: { $0.id == attempt.id }) { state.attempts[index] = attempt }
         // A receipt can name a turn the page already shows, in words other than the request's.
         if attempt.messageID != nil { rememberSharedTurns() }
         try save()
     }
-    private func save() throws {
+    func save() throws {
         guard storageState.isAvailable else { throw WebSessionFailure.notSent("Web session storage is unavailable.") }
         do {
             try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -2774,7 +2750,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             throw error
         }
     }
-    private func persist() {
+    func persist() {
         do { try save() } catch { self.error = "Could not save the web session: \(error.localizedDescription)" }
     }
 
@@ -2859,7 +2835,7 @@ private final class SparkyWebView: WKWebView {
 }
 
 @MainActor
-private final class WebConversationPage {
+final class WebConversationPage {
     let id = UUID()
     var comparisonID: UUID?
     var key: String { comparisonID?.uuidString ?? "new" }
@@ -2879,221 +2855,14 @@ private final class WebConversationPage {
 }
 
 @MainActor
-private struct WebReceiptGeneration {
+struct WebReceiptGeneration {
     let pageID: UUID
     let generation: Int
     init(page: WebConversationPage, generation: Int) { pageID = page.id; self.generation = generation }
     func matches(_ page: WebConversationPage) -> Bool { page.id == pageID && page.generation == generation }
 }
 
-extension WebAgentSession {
-    func setGrokBotConnectionActivity(_ activity: GrokBotConnectionActivity?) {
-        grokBotConnectionActivity = activity
-        updateNativeSnapshot()
-    }
-    public var grokBotWebhookURL: String { grokBotCredentials?.webhookURL.absoluteString ?? "" }
-    public var grokBotIsConfigured: Bool { fixture || grokBotCredentials != nil }
-    public var hasPendingGrokBotRequests: Bool {
-        provider == .grokbot && state.attempts.contains { $0.status.isUnresolved }
-    }
-    @discardableResult
-    public func retryGrokBotSavedConnection() async -> Bool {
-        guard provider == .grokbot, !fixture, !isSending, !configuringGrokBot, !storageFailed, !shuttingDown, state.grokBotRememberedConnection != false else { return false }
-        setGrokBotConnectionActivity(.readingKey)
-        return await restoreGrokBotConnection()
-    }
-    private func restoreGrokBotConnection() async -> Bool {
-        defer {
-            setGrokBotConnectionActivity(nil)
-            if !shuttingDown, connected, isEnabled, grokBotCredentials != nil { Task { await refresh() } }
-        }
-        do {
-            let credentials = try await GrokBotCredentialStore.read(storageURL)
-            guard !shuttingDown else { return false }
-            grokBotCredentials = credentials; grokBotRemembersConnection = credentials != nil
-            grokBotNeedsKeychainRetry = false
-            if !storageFailed { error = nil }
-            if grokBotReplyURL == nil { grokBotConnectionReady = nil }
-            return credentials != nil
-        } catch {
-            if !shuttingDown { self.error = error.localizedDescription; grokBotNeedsKeychainRetry = true }
-            return false
-        }
-    }
-    @discardableResult
-    public func configureGrokBot(webhookURL: String, webhookKey: String, selectAfterConnecting: Bool = true) async -> Bool {
-        guard provider == .grokbot, !isSending, !configuringGrokBot, !hasPendingGrokBotRequests, !storageFailed, !shuttingDown else { return false }
-        setGrokBotConnectionActivity(.startingTunnel)
-        defer { setGrokBotConnectionActivity(nil) }
-        do {
-            let credentials = try GrokBotCredentials(webhookURL: webhookURL, webhookKey: webhookKey)
-            var remembered = fixture
-            if !fixture {
-                try await startGrokBotConnection()
-                setGrokBotConnectionActivity(.savingKey)
-                // Failure to remember a key must not prevent a session-only connection.
-                remembered = (try? await GrokBotCredentialStore.save(credentials, at: storageURL)) ?? false
-            }
-            guard !shuttingDown else { return false }
-            guard fixture || grokBotReplyURL != nil else { throw GrokBotServiceError.callbackUnavailable }
-            // A late secure-storage write must not revive an older key after a newer
-            // session-only connection. Persist only this non-secret restore policy.
-            state.grokBotRememberedConnection = remembered
-            try save()
-            grokBotCredentials = credentials
-            grokBotRemembersConnection = remembered
-            grokBotConnectionReady = true; grokBotNeedsKeychainRetry = false; error = nil
-            if selectAfterConnecting { setEnabled(true) }
-            else { updateState { $0.enabled = true; $0.selected = false } }
-            connect()
-            return true
-        } catch {
-            self.error = error.localizedDescription
-            return false
-        }
-    }
-    private func startGrokBotConnection() async throws {
-        if grokBotReplyURL != nil { return }
-        guard grokBotReceiver == nil else { throw GrokBotServiceError.callbackUnavailable }
-        setGrokBotConnectionActivity(.startingTunnel)
-        defer { if grokBotConnectionActivity == .startingTunnel { setGrokBotConnectionActivity(nil) } }
-        let receiver = GrokBotCallbackReceiver { [weak self] receipt in
-            guard let self else { throw GrokBotServiceError.callbackUnavailable }
-            try self.receiveGrokBotReceipt(receipt)
-        }
-        receiver.onDrained = { [weak self] in
-            guard let self, !self.isEnabled, !self.configuringGrokBot, !self.hasPendingGrokBotRequests else { return }
-            self.stopGrokBotConnection()
-        }
-        for attempt in state.attempts { if let hash = attempt.callbackHash { receiver.register(id: attempt.id, tokenHash: hash) } }
-        grokBotReceiver = receiver
-        let tunnel = GrokBotTunnel(); grokBotTunnel = tunnel
-        tunnel.onDisconnect = { [weak self] in
-            guard let self else { return }
-            self.stopGrokBotConnection()
-            self.error = GrokBotServiceError.callbackUnavailable.localizedDescription
-            self.updateNativeSnapshot()
-        }
-        do {
-            let local = try await receiver.start()
-            let address = try await tunnel.start(localURL: local)
-            guard !shuttingDown else { throw GrokBotServiceError.callbackUnavailable }
-            grokBotReplyURL = address; grokBotConnectionReady = true
-        } catch { stopGrokBotConnection(); throw error }
-    }
-    private func stopGrokBotConnection() {
-        grokBotTunnel?.onDisconnect = nil; grokBotTunnel?.stop(); grokBotTunnel = nil
-        grokBotReceiver?.stop(); grokBotReceiver = nil
-        grokBotReplyURL = nil; grokBotConnectionReady = false
-        for index in state.attempts.indices where [.attempting, .waiting].contains(state.attempts[index].status) {
-            state.attempts[index].status = .uncertain
-            state.attempts[index].detail = "The reply connection ended. Check Grok Bot before continuing; no automatic resend."
-        }
-        if provider == .grokbot { persist() }
-    }
-    private func refreshGrokBot() async {
-        refreshing = true
-        defer { refreshing = false; updateNativeSnapshot() }
-        guard !storageFailed, !shuttingDown, !configuringGrokBot else { return }
-        if fixture {
-            for attempt in state.attempts.filter({ $0.status == .waiting }) {
-                do { try applyGrokBotReceipt(GrokBotReceipt(request_id: attempt.id, status: .answered, answer: "Grok Bot fixture reply: \(attempt.text)"), to: attempt) }
-                catch { self.error = error.localizedDescription }
-            }
-        } else if isEnabled, grokBotCredentials != nil, grokBotConnectionReady == nil {
-            do { try await startGrokBotConnection(); error = nil }
-            catch { self.error = error.localizedDescription }
-        } else if !isEnabled, !hasPendingGrokBotRequests, grokBotReceiver != nil, grokBotReceiver?.hasActiveConnections != true { stopGrokBotConnection() }
-    }
-    func receiveGrokBotReceipt(_ receipt: GrokBotReceipt) throws {
-        guard let attempt = state.attempts.first(where: { $0.id == receipt.request_id }) else { throw GrokBotServiceError.invalidReply }
-        guard storageState.isAvailable || storageState.canRetryGrokBotReply(attemptID: receipt.request_id) else {
-            throw WebSessionFailure.notSent("Web session storage is unavailable.")
-        }
-        do { try applyGrokBotReceipt(receipt, to: attempt) }
-        catch {
-            self.error = "Grok Bot's reply could not be saved. Repair storage before sending again."
-            updateNativeSnapshot()
-            throw error
-        }
-        updateNativeSnapshot()
-    }
-    private func applyGrokBotReceipt(_ receipt: GrokBotReceipt, to previous: WebSendAttempt) throws {
-        guard let index = state.attempts.firstIndex(where: { $0.id == previous.id }), let comparisonID = previous.comparisonID else { throw GrokBotServiceError.invalidReply }
-        var attempt = state.attempts[index]
-        guard attempt.status != .dismissed else { throw GrokBotServiceError.callbackUnavailable }
-        let replyID = "grokbot-\(attempt.id.uuidString)"
-        if let saved = state.localConversations[comparisonID.uuidString]?.first(where: { $0.id == replyID }) {
-            guard saved.text == receipt.answer else { throw GrokBotServiceError.invalidReply }
-            return
-        }
-        let previousState = state
-        state.localConversations[comparisonID.uuidString, default: []].append(WebPageMessage(id: replyID, role: "assistant", text: receipt.answer))
-        attempt.status = receipt.status == .answered ? .observed : .notSent
-        attempt.detail = receipt.status == .failed ? receipt.answer : fixture ? "Simulated callback. No Grok Bot or tunnel was contacted." : "Reply received on this Mac."
-        // Only a callback whose write failed may retry storage; sends remain blocked.
-        if storageState.canRetryGrokBotReply(attemptID: attempt.id) { storageState = .available }
-        do {
-            try store(attempt)
-            error = nil
-        } catch {
-            state = previousState
-            storageState = .failed(retryableGrokBotAttemptID: attempt.id)
-            throw error
-        }
-    }
-    private func sendGrokBot(_ text: String, comparisonID: UUID?, consumePrivateDraft: Bool) async -> WebSendAttempt? {
-        guard isEnabled, runState.canBeginSend, !configuringGrokBot, !storageFailed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let comparisonID = comparisonID ?? state.comparisonID ?? UUID()
-        guard !hasIncompleteNativeRequest(for: comparisonID) else { error = "Wait for Grok Bot's previous reply or stop waiting before sending another request."; return nil }
-        return await withSendLease { _ in
-            defer { updateNativeSnapshot() }
-        var attempt = WebSendAttempt(text: text); attempt.comparisonID = comparisonID
-        state.attempts.insert(attempt, at: 0)
-        var submitted = false
-        do {
-            try save()
-            guard fixture || grokBotCredentials != nil else { throw WebSessionFailure.notSent("Connect Grok Bot in Settings before sending.") }
-            guard !consumePrivateDraft || state.draft.isEmpty || state.draft == text else { throw WebSessionFailure.notSent("Grok Bot has a draft. Send or clear it before continuing.") }
-            if !fixture { try await startGrokBotConnection() }
-            let token = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() }
-            attempt.callbackHash = Data(SHA256.hash(data: Data(token.utf8)))
-            let baseURL = grokBotReplyURL ?? URL(string: "https://fixture.trycloudflare.com")!
-            let body = try GrokBotService.encodeRequest(id: attempt.id, comparisonID: comparisonID, message: text,
-                history: state.localConversations[comparisonID.uuidString] ?? [], callbackURL: baseURL.appendingPathComponent("reply/\(attempt.id.uuidString.lowercased())"), callbackToken: token)
-            updateState { $0.comparisonID = comparisonID }
-            attempt.status = .attempting
-            state.localConversations[comparisonID.uuidString, default: []].append(WebPageMessage(id: attempt.id.uuidString, role: "user", text: text))
-            try store(attempt)
-            grokBotReceiver?.register(id: attempt.id, tokenHash: attempt.callbackHash!)
-            submitted = true
-            if !fixture { try await GrokBotService.submit(grokBotCredentials!, body: body) }
-            if let saved = state.attempts.first(where: { $0.id == attempt.id && $0.status != .attempting }) { attempt = saved }
-            else {
-                attempt.status = fixture || grokBotReplyURL == baseURL ? .waiting : .uncertain
-                attempt.detail = fixture ? "Simulated webhook accepted. Waiting for the simulated callback." : attempt.status == .waiting ? "Grok Bot accepted the request. Keep msgblast open and this Mac awake for its reply." : "The reply connection ended during submission. Check Grok Bot before continuing."
-                try store(attempt)
-            }
-            if consumePrivateDraft && state.draft == text { state.draft = ""; state.localDrafts[comparisonID.uuidString] = ""; try save() }
-            connect()
-        } catch {
-            if let saved = state.attempts.first(where: { $0.id == attempt.id && [.observed, .notSent].contains($0.status) }) { attempt = saved }
-            else {
-                attempt.status = submitted && (error as? GrokBotServiceError)?.definitelyNotSubmitted != true ? .uncertain : .notSent
-                if (error as? GrokBotServiceError)?.definitelyNotSubmitted == true {
-                    state.localConversations[comparisonID.uuidString]?.removeAll { $0.id == attempt.id.uuidString }
-                }
-                attempt.detail = error.localizedDescription
-                self.error = error.localizedDescription
-                do { try store(attempt) } catch { self.error = "Could not save Grok Bot's request. Repair storage before sending again." }
-            }
-        }
-        return attempt
-        }
-    }
-}
-
-private enum WebSessionFailure: LocalizedError {
+enum WebSessionFailure: LocalizedError {
     case notSent(String), notReady(String), unconfirmed
     var errorDescription: String? {
         switch self {
