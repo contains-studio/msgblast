@@ -117,7 +117,10 @@ public struct AgentControlSnapshot: Equatable, Sendable {
     /// but already existed at `date` (for example when a newer one ended): their history is
     /// recorded, not announced. Comparisons created since then are compared from zero.
     func adopting(_ next: Self, createdBefore date: Date) -> Self {
-        let watched = Set(replies.keys.map(\.comparisonID)).union(states.keys.map(\.comparisonID))
+        let watched = Set(replies.keys.map(\.comparisonID))
+            .union(states.keys.map(\.comparisonID))
+            .union(created.keys)
+            .union(settling.map(\.comparisonID))
         let joined = { (id: UUID) in !watched.contains(id) && (next.created[id] ?? .distantPast) < date }
         var base = self
         for (key, count) in next.replies where joined(key.comparisonID) { base.replies[key] = count }
