@@ -187,18 +187,30 @@ final class PersonalAgentController: ObservableObject {
         comparison.resolvedWebAgentIDs.map { agentID in
             let session = webAgents.session(for: agentID)
             let name = session?.name ?? webAgents.name(for: agentID)
-            let messages = comparison.endedAt != nil
-                ? (comparison.endedWebHistory?[agentID.id] ?? [])
-                : (session?.messagesForComparison(comparison.id) ?? [])
+            let messages = webMessages(for: comparison, agentID: agentID, session: session)
             let status = webStatus(for: comparison, session: session, messages: messages)
             return ComparisonWebParticipant(agentID: agentID, name: name, status: status, messages: messages)
         }
     }
 
+    private static func webMessages(for comparison: Comparison, agentID: WebAgentID, session: WebAgentSession?) -> [WebPageMessage] {
+        if comparison.endedAt != nil { return comparison.endedWebHistory?[agentID.id] ?? [] }
+        guard let session else { return [] }
+        var messages = session.messagesForComparison(comparison.id)
+        if session.provider.usesNativeConversation,
+           let attempt = session.state.attempts.first(where: { $0.comparisonID == comparison.id }),
+           [.preparing, .attempting, .waiting, .uncertain].contains(attempt.status),
+           !messages.contains(where: { $0.id == (attempt.messageID ?? attempt.id.uuidString) }) {
+            messages.append(WebPageMessage(id: attempt.id.uuidString, role: "user", text: attempt.text))
+        }
+        return messages
+    }
+
     private static func webStatus(for comparison: Comparison, session: WebAgentSession?, messages: [WebPageMessage]) -> String {
         let hasReply = messages.contains { $0.role != "user" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if hasReply { return "Responded" }
-        guard let latest = session?.state.attempts.last(where: { $0.comparisonID == comparison.id }) else {
+        if comparison.endedAt != nil { return "No response" }
+        guard let latest = session?.state.attempts.first(where: { $0.comparisonID == comparison.id }) else {
             return "No response yet"
         }
         switch latest.status {
