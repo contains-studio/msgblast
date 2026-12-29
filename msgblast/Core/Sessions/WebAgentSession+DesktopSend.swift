@@ -111,6 +111,7 @@ extension WebAgentSession {
         let claudeBinding: ClaudeConversationBinding?
         let chatgptBinding: ChatGPTConversationBinding?
         let sendFocus: DesktopForegroundLease?
+        let installedAgent: InstalledPersonalAgent?
         let submitAction: @Sendable () async -> Void
         let submitted: @Sendable () async throws -> Void
     }
@@ -193,6 +194,7 @@ extension WebAgentSession {
             foreground = try await acquireForegroundLeaseIfNeeded(for: attempt.id, onSubmissionFinished: onSubmissionFinished)
             let (user, history, context) = try await prepareNativeSubmission(
                 attempt: &attempt,
+                started: &started,
                 text: text,
                 comparisonID: plan.comparisonID,
                 consumePrivateDraft: consumePrivateDraft,
@@ -200,7 +202,6 @@ extension WebAgentSession {
                 onSubmissionFinished: onSubmissionFinished,
                 onConfirmedSubmission: onConfirmedSubmission
             )
-            started = true
             let answer = try await runNativeReplyTask(context: context, history: history)
             try recordNativeSendSuccess(answer, attempt: &attempt, user: user, history: history, comparisonID: plan.comparisonID)
         } catch {
@@ -248,6 +249,7 @@ extension WebAgentSession {
 
     private func prepareNativeSubmission(
         attempt: inout WebSendAttempt,
+        started: inout Bool,
         text: String,
         comparisonID id: UUID,
         consumePrivateDraft: Bool,
@@ -268,6 +270,7 @@ extension WebAgentSession {
         let wabiURL = provider == .wabi ? try state.wabiConversation(for: id) : nil
         if provider == .wabi { attempt.conversationURL = wabiURL }
         try store(attempt)
+        started = true
         let context = try buildNativeSendContext(
             text: text,
             comparisonID: id,
@@ -324,6 +327,7 @@ extension WebAgentSession {
             claudeBinding: claudeBinding,
             chatgptBinding: chatgptBinding,
             sendFocus: sendFocus,
+            installedAgent: installedAgent,
             submitAction: submitAction,
             submitted: submitted
         )
@@ -352,7 +356,7 @@ extension WebAgentSession {
         if let saved = context.claudeBinding { return try await sendClaudeNativeReply(context: context, saved: saved) }
         if let saved = context.chatgptBinding { return try await sendChatGPTNativeReply(context: context, saved: saved) }
         if let app = provider.desktopApp { return try await sendGrokBotAppReply(context: context, app: app) }
-        guard let installedAgent else { throw PersonalAgentError.unavailable(provider.name) }
+        guard let installedAgent = context.installedAgent else { throw PersonalAgentError.unavailable(provider.name) }
         return try await LocalPersonalAgent.reply(to: history, using: installedAgent, sessionID: context.savedSessionID, workingDirectory: context.workingDirectory)
     }
 
