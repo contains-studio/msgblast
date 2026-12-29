@@ -69,13 +69,15 @@ public enum DesktopConnectionState: Equatable, Sendable {
         }
     }
 
-    /// Updates visible status text while retaining any recorded failure for recovery UI.
+    /// Updates visible status text while retaining readiness or any recorded failure for recovery UI.
     public mutating func updateStatusPreservingFailure(_ status: String) {
         switch self {
-        case .disconnected, .ready:
+        case .disconnected:
             self = .disconnected(status: status)
         case .checking:
             self = .checking(status: status)
+        case .ready:
+            self = .ready(status: status)
         case .failed(_, let failure):
             self = .failed(status: status, failure: failure)
         }

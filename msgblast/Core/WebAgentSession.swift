@@ -1472,7 +1472,8 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             refreshDesktopInstallation()
             guard desktopInstallation.isRunning, !shuttingDown, !Task.isCancelled else { return }
             let installation = desktopInstallation
-            desktopConnection.beginChecking(status: "Finding your bots…")
+            desktopConnection.invalidateReadiness()
+            desktopConnection.updateStatusPreservingFailure("Finding your bots…")
             updateNativeSnapshot()
             do {
                 try await waitForDesktopRefresh()
@@ -1483,7 +1484,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                 guard desktopInstallation == installation else { continue }
                 guard !shuttingDown, !Task.isCancelled else { return }
                 grokBotNames = names
-                desktopConnection.markDisconnected(status: "Choose a bot to start chatting.")
+                desktopConnection.updateStatusPreservingFailure("Choose a bot to start chatting.")
                 if let name = state.desktopConversation?.name, grokBotNames.contains(name), isEnabled {
                     connected = true
                     await refreshDesktop(duringConnection: true)
@@ -1500,7 +1501,8 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             }
         }
         grokBotNames = []
-        desktopConnection.markDisconnected(status: "Grok Bot changed while connecting. Try connecting again.")
+        desktopConnection.invalidateReadiness()
+        desktopConnection.updateStatusPreservingFailure("Grok Bot changed while connecting. Try connecting again.")
     }
 
     private func waitForDesktopRefresh() async throws {
@@ -1515,7 +1517,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         let changed = fresh != desktopInstallation
         if changed { desktopConnection.invalidateReadiness(); grokBotNames = [] }
         desktopInstallation = fresh
-        if !fresh.isInstalled { desktopConnection.markDisconnected(status: "Install \(app.name) on this Mac to connect.") }
+        if !fresh.isInstalled { desktopConnection.updateStatusPreservingFailure("Install \(app.name) on this Mac to connect.") }
         else if !fresh.isRunning { desktopConnection.updateStatusPreservingFailure(app == .grokBot ? "Open Grok Bot and sign in to choose your bot." : "Open \(app.name) and sign in, then check the connection.") }
         else if !desktopReady && (changed || desktopStatus.isEmpty) { desktopConnection.updateStatusPreservingFailure("Check the connection to get ready for your first prompt.") }
         updateNativeSnapshot()
@@ -1569,9 +1571,9 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             guard !shuttingDown, isEnabled, comparisonGeneration == generation else { throw CancellationError() }
         }
         setLoading(true)
-        desktopConnection.beginChecking(status: "Opening \(app.name)…")
+        desktopConnection.updateStatusPreservingFailure("Opening \(app.name)…")
         updateNativeSnapshot()
-        defer { setLoading(false); desktopConnection.finishChecking() }
+        defer { setLoading(false) }
         do {
             if desktopInstallation.isRunning, !desktopApps.isHidden(app) {
                 do {
@@ -1653,6 +1655,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         refreshDesktopInstallation()
         guard isEnabled, desktopInstallation.isRunning else { return }
         if app == .grokBot, hasIncompleteNativeRequest(for: state.comparisonID) {
+            desktopConnection.invalidateReadiness()
             desktopConnection.updateStatusPreservingFailure("Review the previous incomplete request before changing bots.")
             updateNativeSnapshot()
             return
@@ -2772,7 +2775,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         }
     }
     private func persist() {
-        do { try save() } catch { storageState = .failed(); self.error = "Could not save the web session: \(error.localizedDescription)" }
+        do { try save() } catch { self.error = "Could not save the web session: \(error.localizedDescription)" }
     }
 
     private func page(for view: WKWebView) -> WebConversationPage? {
