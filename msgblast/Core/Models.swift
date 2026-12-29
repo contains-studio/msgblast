@@ -272,7 +272,7 @@ public struct Member: Codable, Identifiable, Hashable, Sendable {
         baseline = payload.parts.first?.baseline; attemptedAt = payload.parts.first?.attemptedAt
     }
 }
-public struct FollowUp: Codable, Identifiable, Sendable {
+public struct FollowUp: Codable, Equatable, Identifiable, Sendable {
     public var id = UUID()
     public var text: String
     public var sharedWithAll: Bool?

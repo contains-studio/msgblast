@@ -1,6 +1,7 @@
 import Combine
 import CryptoKit
 import Foundation
+import os
 import msgblastRemoteProtocol
 
 /// Everything the projection reads, gathered on the main actor from AppModel and
@@ -29,15 +30,25 @@ public struct RemoteProjectionInput: Sendable {
 
     /// Reads website/app/CLI/bot histories and attempts without loading pages or sending.
     @MainActor public mutating func gatherWebState(from sessions: [WebAgentSession], imageCache: WebImageCache? = nil) {
+        let sessionsByID = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var attemptsBySession: [WebAgentID: [UUID: [WebSendAttempt]]] = [:]
+        attemptsBySession.reserveCapacity(sessionsByID.count)
+        for (id, session) in sessionsByID where !session.state.attempts.isEmpty {
+            var grouped: [UUID: [WebSendAttempt]] = [:]
+            for attempt in session.state.attempts {
+                if let cid = attempt.comparisonID { grouped[cid, default: []].append(attempt) }
+            }
+            attemptsBySession[id] = grouped
+        }
         for comparison in comparisons {
             var histories: [WebAgentID: [WebPageMessage]] = [:], attempts: [WebAgentID: [WebSendAttempt]] = [:]
             var endable = true
             for agent in comparison.resolvedWebAgentIDs {
-                let session = sessions.first { $0.id == agent }
+                let session = sessionsByID[agent]
                 if comparison.endedAt == nil, let actions = session?.actionsForComparison(comparison.id) { webActions[comparison.id, default: [:]][agent] = actions }
                 if comparison.endedAt != nil { histories[agent] = comparison.endedWebHistory?[agent.id] ?? [] }
                 else { histories[agent] = session?.messagesForComparison(comparison.id) ?? [] }
-                attempts[agent] = session?.state.attempts.filter { $0.comparisonID == comparison.id } ?? []
+                attempts[agent] = attemptsBySession[agent]?[comparison.id] ?? []
                 if session?.canArchiveComparison(comparison.id) != true { endable = false }
             }
             webHistories[comparison.id] = histories
@@ -77,7 +88,85 @@ public struct RemoteProjectionState: Equatable, Sendable {
 }
 
 public enum RemoteProjectionBuilder {
-    static func hash(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() }
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+    private static let cache = OSAllocatedUnfairLock(initialState: [UUID: CachedComparison]())
+
+    private struct ComparisonCacheKey: Sendable {
+        let prompt: String
+        let customTitle: String?
+        let created: Date
+        let endedAt: Date?
+        let attachments: [MessageAttachment]?
+        let members: [Member]
+        let followUps: [FollowUp]
+        let webAgentIDs: [WebAgentID]
+        let transcripts: [UUID: [Message]]
+        let webHistories: [WebAgentID: [WebPageMessage]]
+        let webAttempts: [WebAgentID: [WebSendAttempt]]
+        let webActions: [WebAgentID: WebPageActions]
+        let canEnd: Bool?
+        let report: RemoteReport?
+        let webImages: [String: MessageAttachment]
+
+        func matches(_ other: ComparisonCacheKey) -> Bool {
+            guard canEnd == other.canEnd, endedAt == other.endedAt, created == other.created,
+                  customTitle == other.customTitle, prompt == other.prompt, report == other.report,
+                  attachments == other.attachments, webAgentIDs == other.webAgentIDs,
+                  webActions == other.webActions, webImages == other.webImages,
+                  Self.sameArray(members, other.members),
+                  Self.sameArray(followUps, other.followUps),
+                  Self.sameArrayDict(transcripts, other.transcripts),
+                  Self.sameArrayDict(webHistories, other.webHistories),
+                  Self.sameArrayDict(webAttempts, other.webAttempts) else { return false }
+            return true
+        }
+
+        private static func sameArray<T: Equatable>(_ lhs: [T], _ rhs: [T]) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            if lhs.isEmpty { return true }
+            let sameBuffer = lhs.withUnsafeBufferPointer { lBuf in
+                rhs.withUnsafeBufferPointer { rBuf in
+                    lBuf.baseAddress != nil && lBuf.baseAddress == rBuf.baseAddress
+                }
+            }
+            return sameBuffer || lhs == rhs
+        }
+
+        private static func sameArrayDict<K: Hashable, V: Equatable>(_ lhs: [K: [V]], _ rhs: [K: [V]]) -> Bool {
+            guard lhs.count == rhs.count else { return false }
+            for (key, value) in lhs {
+                guard let otherValue = rhs[key], sameArray(value, otherValue) else { return false }
+            }
+            return true
+        }
+    }
+
+    private struct CachedComparison: Sendable {
+        let key: ComparisonCacheKey
+        let conversation: RemoteConversation
+        let turns: [RemoteTurn]
+        let attempts: [RemoteAttempt]
+        let nextIncompleteExpiry: Date?
+    }
+
+    static func resetCache() {
+        cache.withLock { $0.removeAll() }
+    }
+
+    static func hash(_ text: String) -> String {
+        let digest: SHA256.Digest = text.utf8.withContiguousStorageIfAvailable { buffer in
+            SHA256.hash(data: buffer)
+        } ?? SHA256.hash(data: Data(text.utf8))
+        var bytes = [UInt8](repeating: 0, count: 16)
+        var offset = 0
+        for byte in digest.prefix(8) {
+            bytes[offset] = hexDigits[Int(byte >> 4)]
+            bytes[offset + 1] = hexDigits[Int(byte & 0x0F)]
+            offset += 2
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
     static func refs(_ files: [MessageAttachment]) -> [RemoteAttachmentRef] {
         files.map { RemoteAttachmentRef(id: $0.id, filename: $0.filename, mimeType: $0.mimeType, byteCount: $0.byteCount) }
     }
@@ -113,37 +202,155 @@ public enum RemoteProjectionBuilder {
 
     public static func state(from input: RemoteProjectionInput) -> RemoteProjectionState {
         PerformanceTrace.shared.measure(.projectionBuild, itemCount: { $0.turns.count }) {
-            var conversations: [RemoteConversation] = [], turns: [RemoteTurn] = [], attempts: [RemoteAttempt] = []
-            for comparison in input.comparisons {
-                conversations.append(conversation(comparison, input: input, turns: &turns, attempts: &attempts))
-            }
-            return RemoteProjectionState(macStatus: input.macStatus, grid: RemoteGrid(visibleAgentIDs: input.gridAgentIDs), agents: input.agents,
-                                         conversations: conversations, turns: turns, attempts: attempts)
+            let now = Date()
+            let projected = projectComparisons(from: input, now: now)
+            return assembleSnapshot(from: input, entries: projected)
         }
     }
 
-    /// Projects one comparison: appends its turns and attempts and returns its conversation.
-    private static func conversation(_ comparison: Comparison, input: RemoteProjectionInput, turns: inout [RemoteTurn], attempts: inout [RemoteAttempt]) -> RemoteConversation {
-        let cid = comparison.id
-        var activity = comparison.created
-        var conversationAttempts: [RemoteAttempt] = []
-        turns.append(RemoteTurn(id: "p:\(cid.uuidString)", conversationID: cid, agentID: nil, role: .user, origin: .sharedPrompt, text: comparison.prompt,
-                                created: comparison.created, ordinal: 0, attachments: refs(comparison.attachments ?? []), contentHash: hash(comparison.prompt)))
-        appendMessagesMembers(comparison, input: input, turns: &turns, attempts: &conversationAttempts, activity: &activity)
-        appendFollowUps(comparison, turns: &turns, attempts: &conversationAttempts, activity: &activity)
-        appendWebAgents(comparison, input: input, turns: &turns, attempts: &conversationAttempts, activity: &activity)
-        attachReactionsOnYours(comparison, input: input, turns: &turns)
-        attempts += conversationAttempts
-        // Native requests (Mac apps, CLIs, bots) that never completed block that agent here.
-        let incomplete = comparison.resolvedWebAgentIDs.filter(\.provider.usesNativeConversation).flatMap { agent in
-            (input.webAttempts[cid]?[agent] ?? []).filter { $0.blocksAsIncomplete(now: Date()) }.map {
-                RemoteIncompleteAttempt(agentID: agent.id, attemptID: "wa:\($0.id.uuidString)", reasonCode: .incompleteRequestBlocking)
+    private static func projectComparisons(from input: RemoteProjectionInput, now: Date) -> [CachedComparison] {
+        var projected: [CachedComparison] = []
+        projected.reserveCapacity(input.comparisons.count)
+        let snapshotCache = cache.withLock { $0 }
+        var updates: [UUID: CachedComparison] = [:]
+
+        for comparison in input.comparisons {
+            let key = cacheKey(for: comparison, input: input)
+            if let existing = snapshotCache[comparison.id],
+               existing.key.matches(key),
+               existing.nextIncompleteExpiry == nil || now < existing.nextIncompleteExpiry! {
+                projected.append(existing)
+                continue
+            }
+            let built = buildComparison(comparison, key: key, input: input, now: now)
+            projected.append(built)
+            updates[comparison.id] = built
+        }
+
+        if !updates.isEmpty || snapshotCache.count > max(256, input.comparisons.count * 2) {
+            let activeIDs = Set(input.comparisons.map(\.id))
+            let updatedEntries = updates
+            cache.withLock { store in
+                for (id, entry) in updatedEntries { store[id] = entry }
+                if store.count > max(256, activeIDs.count * 2) {
+                    store = store.filter { activeIDs.contains($0.key) }
+                }
             }
         }
-        return RemoteConversation(id: cid, title: comparison.title, prompt: comparison.prompt, created: comparison.created, endedAt: comparison.endedAt,
+        return projected
+    }
+
+    private static func assembleSnapshot(from input: RemoteProjectionInput, entries: [CachedComparison]) -> RemoteProjectionState {
+        var conversations: [RemoteConversation] = []
+        var turns: [RemoteTurn] = []
+        var attempts: [RemoteAttempt] = []
+        conversations.reserveCapacity(entries.count)
+        turns.reserveCapacity(entries.reduce(0) { $0 + $1.turns.count })
+        attempts.reserveCapacity(entries.reduce(0) { $0 + $1.attempts.count })
+        for entry in entries {
+            conversations.append(entry.conversation)
+            turns.append(contentsOf: entry.turns)
+            attempts.append(contentsOf: entry.attempts)
+        }
+        return RemoteProjectionState(macStatus: input.macStatus, grid: RemoteGrid(visibleAgentIDs: input.gridAgentIDs),
+                                     agents: input.agents, conversations: conversations, turns: turns, attempts: attempts)
+    }
+
+    private static func cacheKey(for comparison: Comparison, input: RemoteProjectionInput) -> ComparisonCacheKey {
+        let cid = comparison.id
+        let histories = input.webHistories[cid] ?? [:]
+        let relevantImages = relevantWebImages(for: histories, allImages: input.webImages)
+        return ComparisonCacheKey(
+            prompt: comparison.prompt,
+            customTitle: comparison.customTitle,
+            created: comparison.created,
+            endedAt: comparison.endedAt,
+            attachments: comparison.attachments,
+            members: comparison.members,
+            followUps: comparison.followUps,
+            webAgentIDs: comparison.resolvedWebAgentIDs,
+            transcripts: input.messagesTranscripts[cid] ?? [:],
+            webHistories: histories,
+            webAttempts: input.webAttempts[cid] ?? [:],
+            webActions: input.webActions[cid] ?? [:],
+            canEnd: input.canEnd[cid],
+            report: input.reports[cid],
+            webImages: relevantImages
+        )
+    }
+
+    private static func relevantWebImages(
+        for histories: [WebAgentID: [WebPageMessage]],
+        allImages: [String: MessageAttachment]
+    ) -> [String: MessageAttachment] {
+        guard !allImages.isEmpty else { return [:] }
+        var relevant: [String: MessageAttachment] = [:]
+        for (agent, messages) in histories {
+            if agent.provider == .sparky {
+                for message in messages {
+                    for product in message.products ?? [] {
+                        if let url = product.imageURL, let file = allImages[url] { relevant[url] = file }
+                    }
+                }
+            } else if agent.provider == .alexaShopping {
+                for message in messages {
+                    for url in message.images ?? [] {
+                        if let file = allImages[url] { relevant[url] = file }
+                    }
+                }
+            }
+        }
+        return relevant
+    }
+
+    /// Projects one comparison into a cacheable entry.
+    private static func buildComparison(
+        _ comparison: Comparison,
+        key: ComparisonCacheKey,
+        input: RemoteProjectionInput,
+        now: Date
+    ) -> CachedComparison {
+        let cid = comparison.id
+        var activity = comparison.created
+        var localTurns: [RemoteTurn] = []
+        var conversationAttempts: [RemoteAttempt] = []
+        localTurns.append(RemoteTurn(id: "p:\(cid.uuidString)", conversationID: cid, agentID: nil, role: .user, origin: .sharedPrompt, text: comparison.prompt,
+                                     created: comparison.created, ordinal: 0, attachments: refs(comparison.attachments ?? []), contentHash: hash(comparison.prompt)))
+        appendMessagesMembers(comparison, input: input, turns: &localTurns, attempts: &conversationAttempts, activity: &activity)
+        appendFollowUps(comparison, turns: &localTurns, attempts: &conversationAttempts, activity: &activity)
+        appendWebAgents(comparison, input: input, turns: &localTurns, attempts: &conversationAttempts, activity: &activity)
+        attachReactionsOnYours(comparison, input: input, turns: &localTurns)
+        let (incomplete, nextExpiry) = incompleteNativeAttempts(comparison, input: input, now: now)
+        let conversation = RemoteConversation(
+            id: cid, title: comparison.title, prompt: comparison.prompt, created: comparison.created, endedAt: comparison.endedAt,
             agentIDs: comparison.members.map { RemoteAgentIDs.messages($0.id) } + comparison.resolvedWebAgentIDs.map(\.id),
-            canEnd: input.canEnd[cid] ?? (comparison.endedAt == nil), unresolvedAttemptCount: conversationAttempts.filter(\.status.isUnresolved).count,
-            lastActivity: activity, report: input.reports[cid], incompleteAttempts: incomplete)
+            canEnd: input.canEnd[cid] ?? (comparison.endedAt == nil),
+            unresolvedAttemptCount: conversationAttempts.filter(\.status.isUnresolved).count,
+            lastActivity: activity, report: input.reports[cid], incompleteAttempts: incomplete
+        )
+        return CachedComparison(key: key, conversation: conversation, turns: localTurns, attempts: conversationAttempts, nextIncompleteExpiry: nextExpiry)
+    }
+
+    private static func incompleteNativeAttempts(
+        _ comparison: Comparison,
+        input: RemoteProjectionInput,
+        now: Date
+    ) -> ([RemoteIncompleteAttempt], Date?) {
+        let cid = comparison.id
+        var incomplete: [RemoteIncompleteAttempt] = []
+        var nextExpiry: Date?
+        // Native requests (Mac apps, CLIs, bots) that never completed block that agent here.
+        for agent in comparison.resolvedWebAgentIDs where agent.provider.usesNativeConversation {
+            for attempt in input.webAttempts[cid]?[agent] ?? [] {
+                if attempt.blocksAsIncomplete(now: now) {
+                    incomplete.append(RemoteIncompleteAttempt(agentID: agent.id, attemptID: "wa:\(attempt.id.uuidString)", reasonCode: .incompleteRequestBlocking))
+                } else if attempt.isAwaitingReply(now: now) {
+                    let expiry = attempt.created.addingTimeInterval(WebSendAttempt.replyWindow)
+                    nextExpiry = nextExpiry.map { min($0, expiry) } ?? expiry
+                }
+            }
+        }
+        return (incomplete, nextExpiry)
     }
 
     private static func appendMessagesMembers(_ comparison: Comparison, input: RemoteProjectionInput, turns: inout [RemoteTurn],
@@ -265,6 +472,7 @@ public enum RemoteProjectionBuilder {
                 onYours[target, default: []] += reactions(message.reactions, contact: agentID) ?? []
             }
         }
+        guard !onYours.isEmpty else { return }
         for index in turns.indices where turns[index].conversationID == cid {
             if let added = onYours[turns[index].id], !added.isEmpty { turns[index].reactions = (turns[index].reactions ?? []) + added }
         }
@@ -313,25 +521,55 @@ public final class RemoteChangeJournal {
     }
 
     static func diff(from old: RemoteProjectionState?, to new: RemoteProjectionState) -> [RemoteChange] {
-        var upserts: [RemoteChange] = [], removals: [RemoteChange] = []
+        var upserts: [RemoteChange] = []
+        var removalGroups: [[RemoteChange]] = []
         if old.map({ !$0.macStatus.sameContent(as: new.macStatus) }) ?? true { upserts.append(.macStatus(new.macStatus)) }
         if old?.grid != new.grid { upserts.append(.grid(new.grid)) }
-        func compare<T>(_ before: [T], _ after: [T], id: (T) -> String, same: (T, T) -> Bool, upsert: (T) -> RemoteChange, remove: (String) -> RemoteChange) {
-            let previous = Dictionary(before.map { (id($0), $0) }, uniquingKeysWith: { _, last in last })
-            var seen: Set<String> = []
-            for value in after {
-                let key = id(value)
-                guard seen.insert(key).inserted else { continue }
-                if let earlier = previous[key], same(earlier, value) { continue }
+        removalGroups.append(diffCollection(old?.agents ?? [], new.agents, id: \.agentID, same: { $0.sameContent(as: $1) },
+                                            upsert: RemoteChange.agentUpsert, remove: { .agentRemove(id: $0) }, upserts: &upserts))
+        removalGroups.append(diffCollection(old?.conversations ?? [], new.conversations, id: \.id.uuidString, same: ==,
+                                            upsert: RemoteChange.conversationUpsert, remove: { .conversationRemove(id: UUID(uuidString: $0)!) }, upserts: &upserts))
+        removalGroups.append(diffCollection(old?.attempts ?? [], new.attempts, id: \.id, same: ==,
+                                            upsert: RemoteChange.attemptUpsert, remove: { .attemptRemove(id: $0) }, upserts: &upserts))
+        removalGroups.append(diffCollection(old?.turns ?? [], new.turns, id: \.id, same: ==,
+                                            upsert: RemoteChange.turnUpsert, remove: { .turnRemove(id: $0) }, upserts: &upserts))
+        for group in removalGroups.reversed() { upserts.append(contentsOf: group) }
+        return upserts
+    }
+
+    private static func diffCollection<T>(
+        _ before: [T],
+        _ after: [T],
+        id: (T) -> String,
+        same: (T, T) -> Bool,
+        upsert: (T) -> RemoteChange,
+        remove: (String) -> RemoteChange,
+        upserts: inout [RemoteChange]
+    ) -> [RemoteChange] {
+        var previous: [String: Int] = [:]
+        previous.reserveCapacity(before.count)
+        for (idx, value) in before.enumerated() { previous[id(value)] = idx }
+        var seenFromBefore = [Bool](repeating: false, count: before.count)
+        var seenNew: Set<String> = []
+        for value in after {
+            let key = id(value)
+            if let oldIdx = previous[key] {
+                if seenFromBefore[oldIdx] { continue }
+                seenFromBefore[oldIdx] = true
+                if same(before[oldIdx], value) { continue }
+                upserts.append(upsert(value))
+            } else if seenNew.insert(key).inserted {
                 upserts.append(upsert(value))
             }
-            for value in before where !seen.contains(id(value)) { removals.insert(remove(id(value)), at: 0) }
         }
-        compare(old?.agents ?? [], new.agents, id: \.agentID, same: { $0.sameContent(as: $1) }, upsert: RemoteChange.agentUpsert, remove: { .agentRemove(id: $0) })
-        compare(old?.conversations ?? [], new.conversations, id: \.id.uuidString, same: ==, upsert: RemoteChange.conversationUpsert, remove: { .conversationRemove(id: UUID(uuidString: $0)!) })
-        compare(old?.attempts ?? [], new.attempts, id: \.id, same: ==, upsert: RemoteChange.attemptUpsert, remove: { .attemptRemove(id: $0) })
-        compare(old?.turns ?? [], new.turns, id: \.id, same: ==, upsert: RemoteChange.turnUpsert, remove: { .turnRemove(id: $0) })
-        return upserts + removals
+        let hasDuplicates = previous.count < before.count
+        var removals: [RemoteChange] = []
+        for idx in before.indices.reversed() {
+            let key = id(before[idx])
+            let matched = hasDuplicates ? seenFromBefore[previous[key]!] : seenFromBefore[idx]
+            if !matched { removals.append(remove(key)) }
+        }
+        return removals
     }
 }
 
