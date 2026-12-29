@@ -7,13 +7,36 @@ import WebKit
 public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate {
     @Published public private(set) var state = WebWorkspaceState()
     @Published public private(set) var snapshot = WebPageSnapshot() { didSet { activePage?.snapshot = snapshot; rememberSharedTurns() } }
-    @Published public private(set) var isSending = false
+    @Published public private(set) var runState: SessionRunState = .idle {
+        didSet {
+            if oldValue.isLoading != runState.isLoading {
+                activePage?.loading = runState.isLoading
+            }
+        }
+    }
     @Published public private(set) var connected = false
-    @Published public private(set) var loading = false { didSet { activePage?.loading = loading } }
+    @Published public private(set) var desktopConnection: DesktopConnectionState = .initial
+    @Published public private(set) var storageState: SessionStorageState = .available
     @Published public private(set) var error: String? { didSet { activePage?.error = error } }
     @Published public private(set) var popup: WKWebView?
     @Published public private(set) var popupURL = ""
     @Published public private(set) var avatar: Data? { didSet { activePage?.avatar = avatar } }
+    public var isSending: Bool { runState.isSending }
+    public var loading: Bool { runState.isLoading }
+    public var desktopReady: Bool { desktopConnection.isReady }
+    /// The last app connection check that failed (a refresh, Connect, or opening the app),
+    /// until a check succeeds. The pane then offers Reconnect, and remote availability
+    /// reports the agent as blocked instead of ready.
+    public var desktopCheckFailure: String? { desktopConnection.failure }
+    public var desktopStatus: String { desktopConnection.status }
+    var shuttingDown: Bool { runState.isShuttingDown }
+    var storageFailed: Bool { storageState.isFailed }
+    func setLoading(_ isLoading: Bool) { runState.setLoading(isLoading) }
+    func withSendLease<T>(_ body: (SessionSendLease) async -> T?) async -> T? {
+        guard let lease = runState.beginSend() else { return nil }
+        defer { runState.endSend(lease) }
+        return await body(lease)
+    }
     // Account cookies are shared; DOM, navigation and receipt ownership belong to a comparison.
     private lazy var websiteDataStore = fixture ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: state.sessionID)
     private var pages: [String: WebConversationPage] = [:]
@@ -199,18 +222,12 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     private func publish(_ page: WebConversationPage) {
         guard activePage === page else { return }
         if snapshot != page.snapshot { snapshot = page.snapshot }
-        if loading != page.loading { loading = page.loading }
+        if loading != page.loading { setLoading(page.loading) }
         if !storageFailed && error != page.error { error = page.error }
         if avatar != page.avatar { avatar = page.avatar }
     }
-    @Published public private(set) var desktopReady = false { didSet { if desktopReady { desktopCheckFailure = nil } } }
-    /// The last app connection check that failed (a refresh, Connect, or opening the app),
-    /// until a check succeeds. The pane then offers Reconnect, and remote availability
-    /// reports the agent as blocked instead of ready.
-    @Published public private(set) var desktopCheckFailure: String?
-    private func desktopCheckFailed(_ error: Error) {
-        desktopStatus = error.localizedDescription
-        desktopCheckFailure = error.localizedDescription
+    func desktopCheckFailed(_ error: Error) {
+        desktopConnection.markFailed(error.localizedDescription)
     }
     public var desktopRecoveryMessage: String? {
         guard let app = provider.desktopApp, isEnabled, !desktopReady else { return nil }
@@ -222,7 +239,6 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         // observed failure needs a recovery action; stale readiness is normal.
         return nil
     }
-    @Published public private(set) var desktopStatus = "Connect an open app conversation."
     @Published public private(set) var desktopInstallation = DesktopAppInstallation(url: nil, processID: nil)
     @Published public private(set) var grokBotNames: [String] = []
     @Published public private(set) var accountStatus: PersonalAgentAccountStatus = .unknown
@@ -249,13 +265,10 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     @Published public private(set) var grokBotNeedsKeychainRetry = false
     @Published public private(set) var grokBotRemembersConnection = false
     public var configuringGrokBot: Bool { grokBotConnectionActivity != nil }
-    private var shuttingDown = false
     private var requestCancelled = false
     private var nativeCancellationRequestedBeforeShutdown = false
     public let fixture: Bool
     private let storageURL: URL
-    private var storageFailed = false
-    private var grokBotReplyStorageFailure: UUID?
     private var poll: Task<Void, Never>?
     private var nativeRecoveryPoll: Task<Void, Never>?
     private var nativeRecoveryGeneration = UUID()
@@ -270,7 +283,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     public let provider: WebProvider
     public let id: WebAgentID
     public var name: String { state.displayName ?? provider.name }
-    public var isStorageAvailable: Bool { !storageFailed }
+    public var isStorageAvailable: Bool { storageState.isAvailable }
     private var script: WebPageScript { WebPageScript(provider: provider) }
 
     private var defaultDesktopConversation: DesktopConversationBinding? {
@@ -329,7 +342,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         super.init()
         state = loaded
         if provider == .dots { avatar = loaded.savedAvatar }
-        storageFailed = failure != nil
+        storageState = failure == nil ? .available : .failed()
         error = failure
         if provider == .grokbot {
             for index in state.attempts.indices where state.attempts[index].status == .waiting {
@@ -370,7 +383,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             }
             browserImportCookieBaseline = nil
             comparisonGeneration += 1
-            if provider.desktopApp != nil { desktopReady = false }
+            if provider.desktopApp != nil { desktopConnection.invalidateReadiness() }
             if !provider.usesNativeConversation { selectPage(previous: previous) }
         }
         if provider.usesNativeConversation {
@@ -464,6 +477,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
 
     // Controlled fixtures can own refresh boundaries without racing the poller.
     func connect(automaticallyRefresh: Bool) {
+        guard runState.canStartWork else { return }
         if connected {
             if automaticallyRefresh { startNativeRecoveryIfNeeded() }
             return
@@ -471,25 +485,24 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         connected = true
         if provider == .grokbot {
             if !fixture { Task { await refresh() }; return }
-            poll = Task { [weak self] in
-                while !Task.isCancelled {
-                    await self?.refresh()
-                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                }
-            }
+            startPollLoop(interval: .seconds(3)) { await $0.refresh() }
             return
         }
         if provider.personalAgentProvider != nil || provider.desktopApp != nil {
-            if automaticallyRefresh { startNativeRecoveryIfNeeded() }
-            if automaticallyRefresh { Task { await refresh() } }
+            if automaticallyRefresh { startNativeRecoveryIfNeeded(); Task { await refresh() } }
             return
         }
         loadComparisonChat()
         guard automaticallyRefresh else { return }
+        startPollLoop(interval: .seconds(1)) { await $0.refreshPages() }
+    }
+
+    private func startPollLoop(interval: Duration, work: @escaping @MainActor (WebAgentSession) async -> Void) {
         poll = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refreshPages()
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.runState.canStartWork else { return }
+                await work(self)
+                do { try await Task.sleep(for: interval) } catch { return }
             }
         }
     }
@@ -746,7 +759,6 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                     do { try save() }
                     catch {
                         state.desktopConversation = nil
-                        desktopReady = false
                         desktopCheckFailed(error)
                         self.error = error.localizedDescription
                         updateNativeSnapshot()
@@ -903,7 +915,12 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     }
 
     public func refresh() async {
-        guard connected else { return }
+        guard connected, let lease = runState.beginRefresh() else { return }
+        await performRefresh(lease: lease)
+    }
+
+    private func performRefresh(lease: SessionRefreshLease) async {
+        _ = lease
         if provider.desktopApp != nil {
             await refreshDesktop(); return
         }
@@ -913,8 +930,8 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         }
         if let localProvider = provider.personalAgentProvider {
             guard !loading, !refreshing else { return }
-            refreshing = true; loading = true
-            defer { refreshing = false; loading = false }
+            refreshing = true; setLoading(true)
+            defer { refreshing = false; setLoading(false) }
             if fixture { accountStatus = .subscription }
             else {
                 installedAgent = await LocalPersonalAgent.discover().first { $0.provider == localProvider }
@@ -1174,13 +1191,12 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         guard plannedAttemptID == nil || provider.desktopApp != nil, action == nil || provider.isShoppingWebsite else { return nil }
         if provider == .grokbot { return await sendGrokBot(text, comparisonID: comparisonID, consumePrivateDraft: consumePrivateDraft) }
         if provider.personalAgentProvider != nil || provider.desktopApp != nil { return await sendNative(text, comparisonID: comparisonID, onSubmissionFinished: onSubmissionFinished, onConfirmedSubmission: onConfirmedSubmission, plannedAttemptID: plannedAttemptID, consumePrivateDraft: consumePrivateDraft) }
-        guard isEnabled, !isSending, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard isEnabled, runState.canBeginSend, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         guard !storageFailed else { error = "Repair web session storage before sending."; return nil }
         await refresh()
-        guard isEnabled, !isSending else { return nil }
+        guard isEnabled, let sendLease = runState.beginSend() else { return nil }
+        defer { runState.endSend(sendLease) }
         guard !hasUnresolvedSend(text) else { error = "An earlier send of this text is unconfirmed. Check \(provider.name); MsgBlast will not resend it automatically."; return nil }
-        isSending = true
-        defer { isSending = false }
         var attempt = WebSendAttempt(text: text)
         attempt.action = action.map { _ in true }
         let id = comparisonID ?? state.comparisonID ?? UUID()
@@ -1388,12 +1404,12 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         guard provider == .geminiApp, provider.isAvailableInBuild, !loading, !isSending, !storageFailed, !shuttingDown else { return }
         guard !geminiModeLocked || preferences.mode == geminiPreferences.mode else { return }
         guard !hasIncompleteNativeRequest(for: state.comparisonID) else { return }
-        loading = true; desktopReady = false
-        defer { loading = false; updateNativeSnapshot() }
+        setLoading(true); desktopConnection.beginChecking(status: desktopStatus)
+        defer { setLoading(false); desktopConnection.finishChecking(); updateNativeSnapshot() }
         do {
             try await waitForDesktopRefresh()
             try await prepareGemini(preferences)
-            desktopReady = true; desktopStatus = "Gemini ready · \(geminiPreferences.mode.name) · background input"; error = nil
+            desktopConnection.markReady(status: "Gemini ready · \(geminiPreferences.mode.name) · background input"); error = nil
         } catch { self.error = error.localizedDescription; desktopCheckFailed(error) }
     }
     private func prepareGemini(_ desired: GeminiPreferences? = nil) async throws {
@@ -1448,16 +1464,16 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         guard provider == .grokBotApp, !loading, !isSending, !shuttingDown, !storageFailed else { return }
         refreshDesktopInstallation()
         guard desktopInstallation.isRunning else { grokBotNames = []; return }
-        loading = true
-        defer { loading = false; updateNativeSnapshot() }
+        setLoading(true)
+        defer { setLoading(false); desktopConnection.finishChecking(); updateNativeSnapshot() }
         // A restart can invalidate discovery while the saved bot is checked.
         // Re-read the new process once; never restore its predecessor's list.
         for _ in 0..<2 {
             refreshDesktopInstallation()
             guard desktopInstallation.isRunning, !shuttingDown, !Task.isCancelled else { return }
             let installation = desktopInstallation
-            desktopReady = false
-            desktopStatus = "Finding your bots…"
+            desktopConnection.invalidateReadiness()
+            desktopConnection.updateStatusPreservingFailure("Finding your bots…")
             updateNativeSnapshot()
             do {
                 try await waitForDesktopRefresh()
@@ -1468,7 +1484,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                 guard desktopInstallation == installation else { continue }
                 guard !shuttingDown, !Task.isCancelled else { return }
                 grokBotNames = names
-                desktopStatus = "Choose a bot to start chatting."
+                desktopConnection.updateStatusPreservingFailure("Choose a bot to start chatting.")
                 if let name = state.desktopConversation?.name, grokBotNames.contains(name), isEnabled {
                     connected = true
                     await refreshDesktop(duringConnection: true)
@@ -1480,14 +1496,13 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                 refreshDesktopInstallation()
                 if desktopInstallation != installation, !shuttingDown, !Task.isCancelled { continue }
                 grokBotNames = []
-                desktopReady = false
                 desktopCheckFailed(error)
                 return
             }
         }
         grokBotNames = []
-        desktopReady = false
-        desktopStatus = "Grok Bot changed while connecting. Try connecting again."
+        desktopConnection.invalidateReadiness()
+        desktopConnection.updateStatusPreservingFailure("Grok Bot changed while connecting. Try connecting again.")
     }
 
     private func waitForDesktopRefresh() async throws {
@@ -1500,11 +1515,11 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         guard let app = provider.desktopApp else { return }
         let fresh = desktopApps.inspect(app)
         let changed = fresh != desktopInstallation
-        if changed { desktopReady = false; grokBotNames = [] }
+        if changed { desktopConnection.invalidateReadiness(); grokBotNames = [] }
         desktopInstallation = fresh
-        if !fresh.isInstalled { desktopStatus = "Install \(app.name) on this Mac to connect." }
-        else if !fresh.isRunning { desktopStatus = app == .grokBot ? "Open Grok Bot and sign in to choose your bot." : "Open \(app.name) and sign in, then check the connection." }
-        else if !desktopReady && (changed || desktopStatus.isEmpty) { desktopStatus = "Check the connection to get ready for your first prompt." }
+        if !fresh.isInstalled { desktopConnection.updateStatusPreservingFailure("Install \(app.name) on this Mac to connect.") }
+        else if !fresh.isRunning { desktopConnection.updateStatusPreservingFailure(app == .grokBot ? "Open Grok Bot and sign in to choose your bot." : "Open \(app.name) and sign in, then check the connection.") }
+        else if !desktopReady && (changed || desktopStatus.isEmpty) { desktopConnection.updateStatusPreservingFailure("Check the connection to get ready for your first prompt.") }
         updateNativeSnapshot()
     }
 
@@ -1512,8 +1527,8 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         guard provider.desktopApp != nil, !loading, !isSending else { return }
         refreshDesktopInstallation()
         guard let url = desktopInstallation.url else { return }
-        loading = true
-        defer { loading = false }
+        setLoading(true)
+        defer { setLoading(false) }
         do { try await desktopApps.open(url, true); refreshDesktopInstallation() }
         catch { desktopCheckFailed(error); self.error = error.localizedDescription }
     }
@@ -1525,7 +1540,6 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             return true
         } catch is CancellationError { return false }
         catch {
-            desktopReady = false
             desktopCheckFailed(error)
             self.error = error.localizedDescription
             updateNativeSnapshot()
@@ -1556,10 +1570,10 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             try Task.checkCancellation()
             guard !shuttingDown, isEnabled, comparisonGeneration == generation else { throw CancellationError() }
         }
-        loading = true
-        desktopStatus = "Opening \(app.name)…"
+        setLoading(true)
+        desktopConnection.updateStatusPreservingFailure("Opening \(app.name)…")
         updateNativeSnapshot()
-        defer { loading = false }
+        defer { setLoading(false) }
         do {
             if desktopInstallation.isRunning, !desktopApps.isHidden(app) {
                 do {
@@ -1611,8 +1625,8 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         guard provider == .claudeApp || chatgptKind != nil, let comparison = state.comparisonID,
               !loading, !shuttingDown else { return }
         let generation = comparisonGeneration
-        loading = true
-        defer { loading = false }
+        setLoading(true)
+        defer { setLoading(false) }
         do {
             if provider == .claudeApp {
                 let saved = try state.claudeBinding(for: comparison)
@@ -1630,7 +1644,6 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                 try recordChatGPTSubmission(prepared)
             }
         } catch {
-            desktopReady = false
             desktopCheckFailed(error)
             self.error = error.localizedDescription
         }
@@ -1642,21 +1655,20 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         refreshDesktopInstallation()
         guard isEnabled, desktopInstallation.isRunning else { return }
         if app == .grokBot, hasIncompleteNativeRequest(for: state.comparisonID) {
-            desktopReady = false
-            desktopStatus = "Review the previous incomplete request before changing bots."
+            desktopConnection.invalidateReadiness()
+            desktopConnection.updateStatusPreservingFailure("Review the previous incomplete request before changing bots.")
             updateNativeSnapshot()
             return
         }
         if app == .grokBot, botName == nil {
-            desktopStatus = "Choose your bot in msgblast."
+            desktopConnection.updateStatusPreservingFailure("Choose your bot in msgblast.")
             return
         }
         let installation = desktopInstallation
-        desktopReady = false
-        desktopStatus = "Checking \(app.name)'s conversation…"
-        loading = true
+        desktopConnection.beginChecking(status: "Checking \(app.name)'s conversation…")
+        setLoading(true)
         updateNativeSnapshot()
-        defer { loading = false }
+        defer { setLoading(false); desktopConnection.finishChecking() }
         do {
             try await waitForDesktopRefresh()
             guard isEnabled else { throw CancellationError() }
@@ -1689,10 +1701,9 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             state.desktopConversation = binding
             try save()
             connected = true
-            desktopReady = true
-            desktopStatus = "Connected to \(binding.name)"
+            desktopConnection.markReady(status: "Connected to \(binding.name)")
             error = nil
-        } catch { desktopReady = false; desktopCheckFailed(error); self.error = error.localizedDescription }
+        } catch { desktopCheckFailed(error); self.error = error.localizedDescription }
         updateNativeSnapshot()
     }
 
@@ -1706,13 +1717,13 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     }
 
     private func refreshDesktop(duringConnection: Bool = false, connectIfNeeded: Bool = false) async {
-        guard let app = provider.desktopApp, provider.isAvailableInBuild, (!loading || duringConnection), !refreshing, !shuttingDown else { return }
+        guard let app = provider.desktopApp, provider.isAvailableInBuild, (!loading || duringConnection), !refreshing, let _ = runState.beginRefresh() else { return }
         refreshing = true
         let generation = comparisonGeneration
         let candidate = state.desktopConversation ?? ((connectIfNeeded || isSending) ? defaultDesktopConversation : nil)
         defer { refreshing = false }
         refreshDesktopInstallation()
-        desktopReady = false
+        desktopConnection.invalidateReadiness()
         guard desktopInstallation.isRunning else { updateNativeSnapshot(); return }
         if let binding = candidate {
             do {
@@ -1734,8 +1745,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                         else if let kind = chatgptKind { try await chatgptApp.checkAvailable(kind: kind) }
                     }
                     guard generation == comparisonGeneration, !shuttingDown else { return }
-                    desktopReady = true
-                    desktopStatus = app == .dots ? "Your continuing dot is ready · background input" : "\(app.name) ready · dedicated chat · background input"
+                    desktopConnection.markReady(status: app == .dots ? "Your continuing dot is ready · background input" : "\(app.name) ready · dedicated chat · background input")
                     updateNativeSnapshot()
                     return
                 }
@@ -1749,8 +1759,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                     }
                     if !fixture { try await geminiApp.checkAvailable(binding: try state.comparisonID.flatMap { try state.geminiBinding(for: $0) }) }
                     guard generation == comparisonGeneration, !shuttingDown else { return }
-                    desktopReady = true
-                    desktopStatus = "Gemini ready · \(geminiPreferences.mode.name) · background input"
+                    desktopConnection.markReady(status: "Gemini ready · \(geminiPreferences.mode.name) · background input")
                     updateNativeSnapshot()
                     return
                 }
@@ -1778,8 +1787,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                         } else if !fixture { try await wabiApp.checkAvailable() }
                     } else if !fixture { try await wabiApp.checkAvailable() }
                     guard generation == comparisonGeneration, !shuttingDown else { return }
-                    desktopReady = true
-                    desktopStatus = state.comparisonID == nil ? "Connected to Wabi · each comparison gets its own AI chat" : "Dedicated Wabi chat ready"
+                    desktopConnection.markReady(status: state.comparisonID == nil ? "Connected to Wabi · each comparison gets its own AI chat" : "Dedicated Wabi chat ready")
                     updateNativeSnapshot()
                     return
                 }
@@ -1813,21 +1821,19 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                         }
                     } else if !fixture { try await museApp.checkAvailable() }
                     guard generation == comparisonGeneration, !shuttingDown else { return }
-                    desktopReady = true
-                    desktopStatus = comparison == nil ? "Connected to Muse · each comparison gets its own side chat" : "Muse side chat ready"
+                    desktopConnection.markReady(status: comparison == nil ? "Connected to Muse · each comparison gets its own side chat" : "Muse side chat ready")
                     updateNativeSnapshot()
                     return
                 }
                 guard !hasIncompleteNativeRequest(for: state.comparisonID) else { throw WebSessionFailure.notReady("Review the previous incomplete request before changing bots.") }
                 if !fixture { try await desktopDriver.checkGrokBot(named: binding.name) }
                 guard generation == comparisonGeneration, !shuttingDown else { return }
-                desktopReady = true
-                desktopStatus = "Connected to \(binding.name)"
+                desktopConnection.markReady(status: "Connected to \(binding.name)")
             } catch {
                 guard generation == comparisonGeneration, !shuttingDown else { return }
                 desktopCheckFailed(error)
             }
-        } else { desktopStatus = app == .grokBot ? "Choose your bot in msgblast." : "Open the intended conversation in \(app.name), then connect it here." }
+        } else { desktopConnection.updateStatusPreservingFailure(app == .grokBot ? "Choose your bot in msgblast." : "Open the intended conversation in \(app.name), then connect it here.") }
         updateNativeSnapshot()
     }
 
@@ -1910,7 +1916,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         nativeRequest?.cancel()
     }
     public func beginShutdown() {
-        shuttingDown = true; poll?.cancel(); stopNativeRecovery(); cancelNativeRequest(); stopGrokBotConnection()
+        runState.beginShutdown(); poll?.cancel(); stopNativeRecovery(); cancelNativeRequest(); stopGrokBotConnection()
         // A reply that arrived just before quitting is still waiting for its debounced save.
         sharedTurnsSave?.cancel(); sharedTurnsSave = nil
         if sharedTurnsUnsaved { sharedTurnsUnsaved = false; persist() }
@@ -1944,7 +1950,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         if !leased { handoff() }
     }
     private func sendNative(_ text: String, comparisonID: UUID?, onSubmissionFinished: @escaping @MainActor @Sendable () -> Void, onConfirmedSubmission: @escaping @MainActor @Sendable () -> Void, plannedAttemptID: UUID?, consumePrivateDraft: Bool) async -> WebSendAttempt? {
-        guard isEnabled, !shuttingDown, !isSending, !storageFailed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard isEnabled, runState.canBeginSend, !storageFailed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         guard provider.desktopApp == nil || !loading else { error = "Wait for the app connection check to finish before sending."; return nil }
         let id = comparisonID ?? state.comparisonID ?? UUID()
         guard !hasUntrackedDesktopHistory(for: id) else {
@@ -1974,11 +1980,10 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             do { try save(); submittedDraftRevision = revision }
             catch { state = previous; self.error = error.localizedDescription; return nil }
         }
-        isSending = true
-        requestCancelled = false
-        nativeCancellationRequestedBeforeShutdown = false
-        defer { nativeRequest = nil; isSending = false; startNativeRecoveryIfNeeded() }
-        error = nil
+        return await withSendLease { _ in
+            requestCancelled = false; nativeCancellationRequestedBeforeShutdown = false
+            defer { nativeRequest = nil; startNativeRecoveryIfNeeded() }
+            error = nil
         if provider.desktopApp != nil {
             do {
                 try await launchDesktopAppForConversation()
@@ -2184,7 +2189,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
                 attempt.recoveryConversationURL = state.attempts.first { $0.id == attempt.id }?.recoveryConversationURL
             }
             if provider == .geminiApp, let problem = error as? GeminiSelectionError {
-                geminiOptions = problem.options; geminiConfigurationError = problem.localizedDescription; desktopReady = false
+                geminiOptions = problem.options; geminiConfigurationError = problem.localizedDescription; desktopConnection.invalidateReadiness()
             }
             let submitted = desktopSendPressedAttempts.contains(attempt.id) || [.waiting, .observed].contains(state.attempts.first { $0.id == attempt.id }?.status)
             attempt.status = provider == .geminiApp && error is GeminiSelectionError ? .notSent : started ? .uncertain : .notSent
@@ -2197,6 +2202,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         catch { self.error = error.localizedDescription }
         desktopSendPressedAttempts.remove(attempt.id); updateNativeSnapshot()
         return attempt
+        }
     }
 
     private static func failureDetail(for error: Error, started: Bool, submitted: Bool, provider: WebProvider) -> String {
@@ -2621,12 +2627,10 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             else { return }
             guard !shuttingDown, state.comparisonID == comparison,
                   provider != .grokBotApp || state.desktopConversation == grokBinding else { return }
-            desktopReady = true
-            desktopStatus = provider == .wabi ? "Dedicated Wabi chat ready" : provider == .museApp ? "Muse side chat ready" : provider == .grokBotApp ? "Connected to \(state.desktopConversation?.name ?? "Grok Bot")" : provider == .chatgptApp ? "ChatGPT ready" : "Claude ready"
+            desktopConnection.markReady(status: provider == .wabi ? "Dedicated Wabi chat ready" : provider == .museApp ? "Muse side chat ready" : provider == .grokBotApp ? "Connected to \(state.desktopConversation?.name ?? "Grok Bot")" : provider == .chatgptApp ? "ChatGPT ready" : "Claude ready")
         } catch {
             guard !shuttingDown, state.comparisonID == comparison,
                   provider != .grokBotApp || state.desktopConversation == grokBinding else { return }
-            desktopReady = false
             desktopCheckFailed(error)
         }
         updateNativeSnapshot()
@@ -2760,18 +2764,18 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         try save()
     }
     private func save() throws {
-        guard !storageFailed else { throw WebSessionFailure.notSent("Web session storage is unavailable.") }
+        guard storageState.isAvailable else { throw WebSessionFailure.notSent("Web session storage is unavailable.") }
         do {
             try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try JSONEncoder().encode(state).write(to: storageURL, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: storageURL.path)
         } catch {
-            storageFailed = true
+            storageState = .failed()
             throw error
         }
     }
     private func persist() {
-        do { try save() } catch { storageFailed = true; self.error = "Could not save the web session: \(error.localizedDescription)" }
+        do { try save() } catch { self.error = "Could not save the web session: \(error.localizedDescription)" }
     }
 
     private func page(for view: WKWebView) -> WebConversationPage? {
@@ -3003,7 +3007,7 @@ extension WebAgentSession {
     }
     func receiveGrokBotReceipt(_ receipt: GrokBotReceipt) throws {
         guard let attempt = state.attempts.first(where: { $0.id == receipt.request_id }) else { throw GrokBotServiceError.invalidReply }
-        guard !storageFailed || grokBotReplyStorageFailure == receipt.request_id else {
+        guard storageState.isAvailable || storageState.canRetryGrokBotReply(attemptID: receipt.request_id) else {
             throw WebSessionFailure.notSent("Web session storage is unavailable.")
         }
         do { try applyGrokBotReceipt(receipt, to: attempt) }
@@ -3028,22 +3032,22 @@ extension WebAgentSession {
         attempt.status = receipt.status == .answered ? .observed : .notSent
         attempt.detail = receipt.status == .failed ? receipt.answer : fixture ? "Simulated callback. No Grok Bot or tunnel was contacted." : "Reply received on this Mac."
         // Only a callback whose write failed may retry storage; sends remain blocked.
-        if grokBotReplyStorageFailure == attempt.id { storageFailed = false }
+        if storageState.canRetryGrokBotReply(attemptID: attempt.id) { storageState = .available }
         do {
             try store(attempt)
-            grokBotReplyStorageFailure = nil; error = nil
+            error = nil
         } catch {
             state = previousState
-            grokBotReplyStorageFailure = attempt.id
+            storageState = .failed(retryableGrokBotAttemptID: attempt.id)
             throw error
         }
     }
     private func sendGrokBot(_ text: String, comparisonID: UUID?, consumePrivateDraft: Bool) async -> WebSendAttempt? {
-        guard isEnabled, !shuttingDown, !isSending, !configuringGrokBot, !storageFailed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        guard isEnabled, runState.canBeginSend, !configuringGrokBot, !storageFailed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let comparisonID = comparisonID ?? state.comparisonID ?? UUID()
         guard !hasIncompleteNativeRequest(for: comparisonID) else { error = "Wait for Grok Bot's previous reply or stop waiting before sending another request."; return nil }
-        isSending = true
-        defer { isSending = false; updateNativeSnapshot() }
+        return await withSendLease { _ in
+            defer { updateNativeSnapshot() }
         var attempt = WebSendAttempt(text: text); attempt.comparisonID = comparisonID
         state.attempts.insert(attempt, at: 0)
         var submitted = false
@@ -3085,6 +3089,7 @@ extension WebAgentSession {
             }
         }
         return attempt
+        }
     }
 }
 
