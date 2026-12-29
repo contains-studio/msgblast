@@ -79,60 +79,236 @@ public struct ComparisonSummary: Codable, Equatable, Sendable {
     }
 }
 
+public struct ComparisonWebParticipant: Equatable, Sendable {
+    public let agentID: WebAgentID
+    public let name: String
+    public let status: String
+    public let messages: [WebPageMessage]
+    public let responseLatencySeconds: Int?
+
+    public init(
+        agentID: WebAgentID,
+        name: String,
+        status: String,
+        messages: [WebPageMessage],
+        responseLatencySeconds: Int? = nil
+    ) {
+        self.agentID = agentID
+        self.name = name
+        self.status = status
+        self.messages = messages
+        self.responseLatencySeconds = responseLatencySeconds
+    }
+
+    public var kind: String { Self.kind(for: agentID.provider) }
+
+    public static func kind(for provider: WebProvider) -> String {
+        if provider.desktopApp != nil { return "app" }
+        if provider.personalAgentProvider != nil { return "cli" }
+        if provider == .grokbot { return "bot" }
+        return "website"
+    }
+}
+
+public struct ComparisonParticipantCoverage: Equatable, Sendable {
+    public let name: String
+    public let kind: String
+    public let status: String
+    public let replyCount: Int
+    public let responseLatencySeconds: Int?
+
+    public init(name: String, kind: String, status: String, replyCount: Int, responseLatencySeconds: Int? = nil) {
+        self.name = name
+        self.kind = kind
+        self.status = status
+        self.replyCount = replyCount
+        self.responseLatencySeconds = responseLatencySeconds
+    }
+}
+
 /// Uses the same comparison boundaries as the conversation columns. Drafts,
 /// contact addresses, attachment paths/content and other comparisons never enter the prompt.
 public struct ComparisonSummaryInput: Sendable {
+    private struct Reaction: Encodable {
+        let role: String
+        let emoji: String
+    }
+
+    private struct Entry: Encodable {
+        let role: String
+        let text: String
+        let attachments: [String]
+        let reactions: [Reaction]
+    }
+
+    private struct Participant: Encodable {
+        let name: String
+        let kind: String?
+        let status: String
+        let responseLatencySeconds: Int?
+        let messages: [Entry]
+    }
+
+    private struct Payload: Encodable {
+        let question: String
+        let attachments: [String]
+        let participants: [Participant]
+    }
+
     public let prompt: String
     public let fingerprint: String
     public let responseCount: Int
     public let respondingMemberCount: Int
     public let memberCount: Int
+    public let participants: [ComparisonParticipantCoverage]
 
     public init(comparison: Comparison, comparisons: [Comparison], messages: [String: [Message]]) throws {
-        struct Reaction: Encodable {
-            let role: String
-            let emoji: String
+        try self.init(comparison: comparison, comparisons: comparisons, messages: messages, webParticipants: [])
+    }
+
+    public init(
+        comparison: Comparison,
+        comparisons: [Comparison],
+        messages: [String: [Message]],
+        webParticipants: [ComparisonWebParticipant]
+    ) throws {
+        let dedupedWeb = Self.deduplicated(webParticipants)
+        let includeMetadata = !dedupedWeb.isEmpty
+        var encodedParticipants: [Participant] = []
+        var coverage: [ComparisonParticipantCoverage] = []
+        var responses = 0
+        var responding = 0
+
+        for member in comparison.members {
+            let built = Self.buildMessagesParticipant(
+                member,
+                comparison: comparison,
+                comparisons: comparisons,
+                messages: messages,
+                includeMetadata: includeMetadata
+            )
+            encodedParticipants.append(built.participant)
+            coverage.append(built.coverage)
+            responses += built.coverage.replyCount
+            if built.coverage.replyCount > 0 { responding += 1 }
         }
-        struct Entry: Encodable {
-            let role: String
-            let text: String
-            let attachments: [String]
-            let reactions: [Reaction]
+
+        for webParticipant in dedupedWeb {
+            let built = Self.buildWebParticipant(webParticipant)
+            encodedParticipants.append(built.participant)
+            coverage.append(built.coverage)
+            responses += built.coverage.replyCount
+            if built.coverage.replyCount > 0 { responding += 1 }
         }
-        struct Participant: Encodable {
-            let name: String
-            let status: String
-            let messages: [Entry]
-        }
-        struct Payload: Encodable {
-            let question: String
-            let attachments: [String]
-            let participants: [Participant]
-        }
-        var responses = 0, responding = 0
-        let participants = comparison.members.map { member in
-            let transcript = member.anchor.map {
-                ComparisonRange.messages(messages[member.chat.id] ?? [], anchor: $0,
-                    next: ComparisonRange.nextAnchor(for: comparison, member: member, comparisons: comparisons))
-            } ?? []
-            let replyCount = transcript.reduce(0) { count, message in
-                count + (message.outgoing ? 0 : 1) + message.reactions.filter { !$0.outgoing }.count
-            }
-            responses += replyCount
-            if replyCount > 0 { responding += 1 }
-            return Participant(name: member.name,
-                status: member.anchor == nil ? "No confirmed conversation anchor" : replyCount == 0 ? "No response yet" : "Responded",
-                messages: transcript.map { message in
-                    Entry(role: message.outgoing ? "user" : "participant", text: message.text, attachments: message.attachments.map(\.filename),
-                          reactions: message.reactions.map { Reaction(role: $0.outgoing ? "user" : "participant", emoji: $0.emoji) })
-                })
-        }
+
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        let data = try encoder.encode(Payload(question: comparison.prompt, attachments: comparison.attachments?.map(\.filename) ?? [], participants: participants))
+        let payload = Payload(
+            question: comparison.prompt,
+            attachments: comparison.attachments?.map(\.filename) ?? [],
+            participants: encodedParticipants
+        )
+        let data = try encoder.encode(payload)
         fingerprint = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        responseCount = responses; respondingMemberCount = responding; memberCount = comparison.members.count
-        prompt = """
+        responseCount = responses
+        respondingMemberCount = responding
+        memberCount = coverage.count
+        participants = coverage
+        prompt = Self.promptInstructions + "\n\n" + String(decoding: data, as: UTF8.self)
+    }
+
+    private static func deduplicated(_ participants: [ComparisonWebParticipant]) -> [ComparisonWebParticipant] {
+        var seen: Set<WebAgentID> = []
+        return participants.filter { seen.insert($0.agentID).inserted }
+    }
+
+    private static func buildMessagesParticipant(
+        _ member: Member,
+        comparison: Comparison,
+        comparisons: [Comparison],
+        messages: [String: [Message]],
+        includeMetadata: Bool
+    ) -> (participant: Participant, coverage: ComparisonParticipantCoverage) {
+        let transcript = member.anchor.map {
+            ComparisonRange.messages(
+                messages[member.chat.id] ?? [],
+                anchor: $0,
+                next: ComparisonRange.nextAnchor(for: comparison, member: member, comparisons: comparisons)
+            ).filter(comparison.includes)
+        } ?? []
+        let replyCount = transcript.reduce(0) { count, message in
+            count + (message.outgoing ? 0 : 1) + message.reactions.filter { !$0.outgoing }.count
+        }
+        let status = member.anchor == nil ? "No confirmed conversation anchor" : replyCount == 0 ? "No response yet" : "Responded"
+        let latency = messagesLatency(member: member, transcript: transcript)
+        let entries = transcript.map { message in
+            Entry(
+                role: message.outgoing ? "user" : "participant",
+                text: message.text,
+                attachments: message.attachments.map(\.filename),
+                reactions: message.reactions.map { Reaction(role: $0.outgoing ? "user" : "participant", emoji: $0.emoji) }
+            )
+        }
+        let participant = Participant(
+            name: member.name,
+            kind: includeMetadata ? "messages" : nil,
+            status: status,
+            responseLatencySeconds: includeMetadata ? latency : nil,
+            messages: entries
+        )
+        let coverage = ComparisonParticipantCoverage(
+            name: member.name,
+            kind: "messages",
+            status: status,
+            replyCount: replyCount,
+            responseLatencySeconds: latency
+        )
+        return (participant, coverage)
+    }
+
+    private static func buildWebParticipant(
+        _ web: ComparisonWebParticipant
+    ) -> (participant: Participant, coverage: ComparisonParticipantCoverage) {
+        let normalized = web.messages.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        let replyCount = normalized.filter { $0.role != "user" }.count
+        let status = web.status.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? (replyCount > 0 ? "Responded" : "No response yet")
+            : web.status
+        let latency = web.responseLatencySeconds.flatMap { $0 >= 0 ? $0 : nil }
+        let entries = normalized.map { message in
+            Entry(
+                role: message.role == "user" ? "user" : "participant",
+                text: message.text,
+                attachments: [],
+                reactions: []
+            )
+        }
+        let participant = Participant(
+            name: web.name,
+            kind: web.kind,
+            status: status,
+            responseLatencySeconds: latency,
+            messages: entries
+        )
+        let coverage = ComparisonParticipantCoverage(
+            name: web.name,
+            kind: web.kind,
+            status: status,
+            replyCount: replyCount,
+            responseLatencySeconds: latency
+        )
+        return (participant, coverage)
+    }
+
+    private static func messagesLatency(member: Member, transcript: [Message]) -> Int? {
+        guard let start = member.attemptedAt ?? transcript.first(where: \.outgoing)?.date,
+              let firstReply = transcript.first(where: { !$0.outgoing })?.date else { return nil }
+        let delta = firstReply.timeIntervalSince(start)
+        guard delta >= 0 else { return nil }
+        return Int(delta.rounded())
+    }
+
+    private static let promptInstructions = """
         You are the team's synthesis editor in msgblast. Produce one coherent project summary from ALL available conversations and findings below, as if the participants worked on the same project. This is a synthesis, not a recommendation or ranking.
         Assume the reader has NOT read any of the conversations. Make this a self-contained team brief: establish the question, the user's confirmed constraints and relevant follow-ups before comparing options. Do not treat a participant's assumption as a confirmed user preference.
         Lead with a concise overview of the shared question or project and what the conversations collectively establish. Do not invent a best next action, choose a winner, or turn the summary into advice. Include proposed actions only if they appeared in the conversations, clearly labeled as proposals rather than completed work or agreed decisions.
@@ -153,8 +329,5 @@ public struct ComparisonSummaryInput: Sendable {
         Answer only from this data. Do not use tools. Return only a JSON object with this exact shape, without code fences or surrounding commentary:
         {"overview":"Self-contained overview of the question or project and collective findings","comparison":"Coherent bulleted synthesis comparing shared findings, contributions, differences and supplied evidence with numbered source footnotes; inline Markdown is allowed inside this string","uncertainties":["A material unanswered question or limitation"]}
         Use an empty uncertainties array when there are no material open questions. All other fields must be nonempty strings.
-
-        \(String(decoding: data, as: UTF8.self))
         """
-    }
 }

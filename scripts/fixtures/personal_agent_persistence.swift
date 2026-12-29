@@ -11,6 +11,9 @@ final class AppModel {
     var state = AppState()
     var messages: [String: [Message]] = [:]
     var databaseAvailable = true
+    let webDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("msgblast-persistence-fixture-\(UUID())")
+    lazy var webAgents = WebAgents(directory: webDirectory, fixture: true)
+    deinit { try? FileManager.default.removeItem(at: webDirectory) }
     var failFinalSave = false
     var saveAttempts: [ComparisonSummary?] = []
     func save() throws {
@@ -110,11 +113,41 @@ struct PersistenceCheck {
         print("PASS: final save \(failFinalSave ? "failed" : "succeeded"), previous report \(previousReport ? "present" : "absent"); report, error and running state verified")
     }
     @MainActor
+    static func runWebOnlyWithoutDatabase() async throws {
+        let model = AppModel()
+        model.databaseAvailable = false
+        var comparison = Comparison(prompt: "Web-only synthesis", members: [])
+        comparison.setWebAgents([WebAgentID(provider: .chatgpt)])
+        let session = try checkUnwrap(model.webAgents.session(for: WebAgentID(provider: .chatgpt)), "Missing ChatGPT session")
+        session.updateState {
+            $0.localConversations[comparison.id.uuidString] = [
+                WebPageMessage(role: "user", text: comparison.prompt),
+                WebPageMessage(role: "assistant", text: "Web fixture insight")
+            ]
+        }
+        model.state.comparisons = [comparison]
+        let controller = PersonalAgentController(demo: false)
+        await controller.requestReport(comparison.id, model: model)
+        try await waitUntil { LocalPersonalAgent.response != nil }
+        let pending = LocalPersonalAgent.response
+        LocalPersonalAgent.response = nil
+        pending?.resume(returning: #"{"overview":"Web-only overview.","comparison":"**Shared findings**\n- Web fixture insight. [1]","uncertainties":[]}"#)
+        try await waitUntil { controller.running.isEmpty }
+        try check(controller.errors[comparison.id] == nil, "Web-only report must not require Messages database")
+        try check(model.state.comparisons[0].summary?.responseCount == 1, "Web-only report must count web replies")
+        print("PASS: web-only comparison summarizes without Messages database")
+    }
+    private static func checkUnwrap<T>(_ value: T?, _ message: String) throws -> T {
+        guard let value else { throw Failure.assertion(message) }
+        return value
+    }
+    @MainActor
     static func main() async {
         do {
             try await run(previousReport: true, failFinalSave: true)
             try await run(previousReport: false, failFinalSave: true)
             try await run(previousReport: true, failFinalSave: false)
+            try await runWebOnlyWithoutDatabase()
         } catch {
             print("FAIL: \(error)")
             exit(1)

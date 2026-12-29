@@ -912,6 +912,107 @@ final class PersonalAgentTests: XCTestCase {
         XCTAssertEqual(decoded.summary, comparison.summary)
     }
 
+    func testUniversalSnapshotSynthesizesMixedComparisonWithCoverageAndLatency() throws {
+        let chat = Chat(id: "chat-mix", handle: "hidden@example.com", lastActivity: 0)
+        let askedAt = Date(timeIntervalSince1970: 1_700_000_000)
+        var member = Member(agentID: UUID(), name: "Cedar", chat: chat)
+        member.anchor = Anchor(rowID: 1, guid: "mix-prompt")
+        member.attemptedAt = askedAt
+
+        var mixed = Comparison(prompt: "Compare caching designs", members: [member])
+        mixed.setWebAgents([WebAgentID(provider: .chatgptApp), WebAgentID(provider: .claude), WebAgentID(provider: .codexCLI), WebAgentID(provider: .grokbot)])
+        let messages = [
+            Message(id: 1, guid: "mix-prompt", chatID: chat.id, text: mixed.prompt, outgoing: true, date: askedAt),
+            Message(id: 2, guid: "mix-reply", chatID: chat.id, text: "Use TTL with stale-while-revalidate.", outgoing: false, date: askedAt.addingTimeInterval(12))
+        ]
+        let webParticipants = [
+            ComparisonWebParticipant(agentID: WebAgentID(provider: .chatgptApp), name: "ChatGPT", status: "Responded",
+                messages: [WebPageMessage(role: "user", text: mixed.prompt), WebPageMessage(role: "assistant", text: "Add bounded LRU eviction.", images: ["https://private.example/secret-card.png"])],
+                responseLatencySeconds: 4),
+            ComparisonWebParticipant(agentID: WebAgentID(provider: .claude), name: "Claude", status: "Waiting for reply",
+                messages: [WebPageMessage(role: "user", text: mixed.prompt), WebPageMessage(role: "assistant", text: "   ")]),
+            ComparisonWebParticipant(agentID: WebAgentID(provider: .codexCLI), name: "Codex CLI", status: "Responded",
+                messages: [WebPageMessage(role: "assistant", text: "Measure cache hit ratio first.")]),
+            ComparisonWebParticipant(agentID: WebAgentID(provider: .grokbot), name: "Grok Bot", status: "No response yet", messages: [])
+        ]
+
+        let snapshot = try ComparisonSummaryInput(comparison: mixed, comparisons: [mixed], messages: [chat.id: messages], webParticipants: webParticipants)
+        XCTAssertEqual(snapshot.memberCount, 5)
+        XCTAssertEqual(snapshot.respondingMemberCount, 3)
+        XCTAssertEqual(snapshot.responseCount, 3)
+        XCTAssertEqual(snapshot.participants.map(\.kind), ["messages", "app", "website", "cli", "bot"])
+        XCTAssertEqual(snapshot.participants[0].responseLatencySeconds, 12)
+        XCTAssertEqual(snapshot.participants[1].responseLatencySeconds, 4)
+        XCTAssertNil(snapshot.participants[2].responseLatencySeconds)
+        XCTAssertTrue(snapshot.prompt.contains("Use TTL with stale-while-revalidate."))
+        XCTAssertTrue(snapshot.prompt.contains("Add bounded LRU eviction."))
+        XCTAssertTrue(snapshot.prompt.contains("Measure cache hit ratio first."))
+        XCTAssertFalse(snapshot.prompt.contains("hidden@example.com"))
+        XCTAssertFalse(snapshot.prompt.contains("secret-card.png"))
+    }
+
+    func testUniversalSnapshotSynthesizesWebOnlyAndInvalidatesFingerprintOnReply() throws {
+        var webOnly = Comparison(prompt: "Compare editors", members: [])
+        webOnly.setWebAgents([WebAgentID(provider: .chatgptApp), WebAgentID(provider: .claude)])
+        let initial = [
+            ComparisonWebParticipant(agentID: WebAgentID(provider: .chatgptApp), name: "ChatGPT", status: "Responded",
+                messages: [WebPageMessage(role: "assistant", text: "Use Xcode for SwiftUI.")]),
+            ComparisonWebParticipant(agentID: WebAgentID(provider: .claude), name: "Claude", status: "Waiting for reply", messages: [])
+        ]
+        let first = try ComparisonSummaryInput(comparison: webOnly, comparisons: [webOnly], messages: [:], webParticipants: initial)
+        XCTAssertEqual(first.memberCount, 2)
+        XCTAssertEqual(first.respondingMemberCount, 1)
+        XCTAssertEqual(first.responseCount, 1)
+
+        var updated = initial
+        updated[1] = ComparisonWebParticipant(agentID: WebAgentID(provider: .claude), name: "Claude", status: "Responded",
+            messages: [WebPageMessage(role: "assistant", text: "Pair with SwiftLint in CI.")])
+        let second = try ComparisonSummaryInput(comparison: webOnly, comparisons: [webOnly], messages: [:], webParticipants: updated)
+        XCTAssertEqual(second.respondingMemberCount, 2)
+        XCTAssertEqual(second.responseCount, 2)
+        XCTAssertNotEqual(first.fingerprint, second.fingerprint)
+    }
+
+    func testUniversalSnapshotRespectsEndedBoundsAndExcludesDraftsAndPaths() throws {
+        let chat = Chat(id: "chat-ended", handle: "secret-handle@example.com", lastActivity: 0)
+        let started = Date(timeIntervalSince1970: 1_700_000_000)
+        let ended = started.addingTimeInterval(60)
+        var member = Member(agentID: UUID(), name: "Lumen", chat: chat)
+        member.anchor = Anchor(rowID: 1, guid: "p1")
+        var comparison = Comparison(prompt: "Pick a hotel", members: [member])
+        comparison.allDraft = "PRIVATE_ALL_DRAFT"
+        comparison.privateDrafts[member.id.uuidString] = "PRIVATE_MEMBER_DRAFT"
+        comparison.attachments = [MessageAttachment(filename: "itinerary.pdf", path: "/Users/secret/private-dir/itinerary.pdf")]
+        comparison.endedAt = ended
+        comparison.endMessageRows = [chat.id: 2]
+
+        let messages = [
+            Message(id: 1, guid: "p1", chatID: chat.id, text: comparison.prompt, outgoing: true, date: started),
+            Message(id: 2, guid: "r1", chatID: chat.id, text: "Before end reply", outgoing: false, date: started.addingTimeInterval(20)),
+            Message(id: 3, guid: "r2", chatID: chat.id, text: "AFTER_END_LEAK", outgoing: false, date: ended.addingTimeInterval(30))
+        ]
+        let snapshot = try ComparisonSummaryInput(
+            comparison: comparison,
+            comparisons: [comparison],
+            messages: [chat.id: messages],
+            webParticipants: [
+                ComparisonWebParticipant(
+                    agentID: WebAgentID(provider: .claudeApp),
+                    name: "Claude",
+                    status: "Responded",
+                    messages: [WebPageMessage(role: "assistant", text: "Try Hotel North.")]
+                )
+            ]
+        )
+        XCTAssertEqual(snapshot.responseCount, 2)
+        XCTAssertTrue(snapshot.prompt.contains("Before end reply"))
+        XCTAssertTrue(snapshot.prompt.contains("Try Hotel North."))
+        XCTAssertTrue(snapshot.prompt.contains("itinerary.pdf"))
+        for secret in ["PRIVATE_ALL_DRAFT", "PRIVATE_MEMBER_DRAFT", "/Users/secret/private-dir", "secret-handle@example.com", "AFTER_END_LEAK"] {
+            XCTAssertFalse(snapshot.prompt.contains(secret))
+        }
+    }
+
     private func fixtureDirectory() throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("msgblast-AgentTest-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

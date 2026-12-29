@@ -59,6 +59,8 @@ final class AgentControlMCPAppTests: XCTestCase {
         let html = try XCTUnwrap(content["text"] as? String)
         XCTAssertTrue(html.lowercased().hasPrefix("<!doctype html>"))
         XCTAssertTrue(html.contains("ui/initialize"))
+        XCTAssertTrue(html.contains("renderReport"))
+        XCTAssertFalse(html.contains("innerHTML"))
         XCTAssertFalse(html.contains("http://"))
         XCTAssertFalse(html.contains("https://"))
         assertResourceMeta(content["_meta"] as? [String: Any])

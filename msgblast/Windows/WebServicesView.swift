@@ -103,6 +103,18 @@ struct AgentsWorkspaceView: View {
         .onChange(of: showingComparison) { _, value in if value { editingAgents = false } }
         .toolbar {
             if showingComparison {
+                if let comparison = nativeComparison {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            model.coordinator?.summarize(comparison.id)
+                        } label: {
+                            Label("Summarize", systemImage: "sparkles")
+                                .labelStyle(.titleAndIcon)
+                        }
+                        .help("Generate a comparison report with your personal agent")
+                        .accessibilityLabel("Summarize")
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     ChatShareButton(title: nativeComparison?.title ?? "Chat", captureLayout: captureLayout)
                 }

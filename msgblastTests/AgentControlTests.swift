@@ -113,8 +113,30 @@ import XCTest
         XCTAssertEqual(read["prompt"] as? String, "Plan a weekend")
         XCTAssertEqual(read["submissions"] as? [String: String], ["Fo": "ready"])
         XCTAssertEqual((read["turns"] as? [[String: Any]])?.first?["text"] as? String, "Try the coast.")
+        XCTAssertNil(read["report"])
         let missing = await refusal("msgblast_comparison_read", #"{"id":"missing"}"#, host: host)
         XCTAssertEqual(missing, .notFound("missing"))
+    }
+
+    func testComparisonReadIncludesSavedReportWhenPresent() async throws {
+        let host = Host()
+        var saved = comparison("Plan a weekend", created: Date(timeIntervalSince1970: 0))
+        let input = try ComparisonSummaryInput(comparison: saved, comparisons: [saved], messages: [:])
+        let report = ComparisonReport(
+            overview: "Both agents suggest coastal routes.",
+            comparison: "**Shared findings**\n- Highway 1 has scenic stops. [1]",
+            uncertainties: ["Parking availability on Saturday"]
+        )
+        saved.summary = ComparisonSummary(provider: "Codex", report: report, input: input)
+        host.comparisons = [saved]
+        let readReply = try await call("msgblast_comparison_read", #"{"id":"\#(saved.id.uuidString)"}"#, host: host)
+        let read = try XCTUnwrap(readReply as? [String: Any])
+        let returned = try XCTUnwrap(read["report"] as? [String: Any])
+        XCTAssertEqual(returned["provider"] as? String, "Codex")
+        XCTAssertEqual(returned["overview"] as? String, "Both agents suggest coastal routes.")
+        XCTAssertEqual(returned["comparison"] as? String, "**Shared findings**\n- Highway 1 has scenic stops. [1]")
+        XCTAssertEqual(returned["uncertainties"] as? [String], ["Parking availability on Saturday"])
+        XCTAssertNotNil(returned["created"])
     }
 
     func testWaitReturnsEarlierEventsAtOnceAndFiltersByComparison() async throws {

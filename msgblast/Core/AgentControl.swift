@@ -69,9 +69,25 @@ public struct AgentControlComparisonSummary: Codable, Equatable, Sendable {
     public var id: UUID, title: String, created: Date, ended: Date?, agents: [String]
 }
 
+public struct AgentControlComparisonReport: Codable, Equatable, Sendable {
+    public var provider: String
+    public var overview: String
+    public var comparison: String?
+    public var uncertainties: [String]
+    public var created: Date
+    public init(provider: String, overview: String, comparison: String?, uncertainties: [String], created: Date) {
+        self.provider = provider
+        self.overview = overview
+        self.comparison = comparison
+        self.uncertainties = uncertainties
+        self.created = created
+    }
+}
+
 public struct AgentControlComparison: Codable, Equatable, Sendable {
     public var id: UUID, prompt: String, created: Date, ended: Date?
     public var submissions: [String: String], turns: [AgentControlTurn]
+    public var report: AgentControlComparisonReport?
 }
 
 /// What the running app provides. `AppModel` conforms in the app target.
@@ -252,7 +268,16 @@ public struct AgentControlWaitResult: Codable, Equatable, Sendable {
             throw AgentControlError.notFound(id)
         }
         let submissions = Dictionary(found.members.map { ($0.name, $0.submission.rawValue) }, uniquingKeysWith: { first, _ in first })
+        let report = found.summary.map { summary in
+            AgentControlComparisonReport(
+                provider: summary.provider,
+                overview: summary.report?.overviewText ?? summary.text,
+                comparison: summary.report?.comparison,
+                uncertainties: summary.report?.uncertainties ?? [],
+                created: summary.created
+            )
+        }
         return AgentControlComparison(id: found.id, prompt: found.prompt, created: found.created, ended: found.endedAt,
-                                      submissions: submissions, turns: host.controlTranscript(found))
+                                      submissions: submissions, turns: host.controlTranscript(found), report: report)
     }
 }

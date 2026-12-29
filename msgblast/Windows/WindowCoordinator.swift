@@ -185,7 +185,7 @@ final class WindowCoordinator: NSObject, NSWindowDelegate, NSToolbarDelegate {
         button.imagePosition = .imageLeading
         button.bezelStyle = .texturedRounded
         button.identifier = NSUserInterfaceItemIdentifier(String(toolbar.identifier.dropFirst("summarize:".count)))
-        button.toolTip = "Generate a comparison report and best next action with your personal agent"
+        button.toolTip = "Generate a comparison report with your personal agent"
         button.setAccessibilityLabel("Summarize")
         item.view = button
         return item
@@ -193,6 +193,10 @@ final class WindowCoordinator: NSObject, NSWindowDelegate, NSToolbarDelegate {
 
     @objc private func summarizeFromToolbar(_ button: NSButton) {
         guard let value = button.identifier?.rawValue, let id = UUID(uuidString: value) else { return }
+        summarize(id)
+    }
+
+    func summarize(_ id: UUID) {
         openReport(id)
         Task { await model.personalAgent.requestReport(id, model: model) }
     }
