@@ -153,6 +153,7 @@ extension WebAgentSession {
         reconcileUnconfirmedReceipt(in: page)
         reconcileManualSubmission(in: page)
         try await restorePageDraftIfNeeded(page, generation: generation)
+        guard generation == page.generation, !shuttingDown, !flushingDrafts else { return }
         try recordDraft(in: page, from: page.snapshot)
         clearReadinessErrorIfReady(page)
         publish(page)
