@@ -32,6 +32,11 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
     var shuttingDown: Bool { runState.isShuttingDown }
     var storageFailed: Bool { storageState.isFailed }
     func setLoading(_ isLoading: Bool) { runState.setLoading(isLoading) }
+    func withSendLease<T>(_ body: (SessionSendLease) async -> T?) async -> T? {
+        guard let lease = runState.beginSend() else { return nil }
+        defer { runState.endSend(lease) }
+        return await body(lease)
+    }
     // Account cookies are shared; DOM, navigation and receipt ownership belong to a comparison.
     private lazy var websiteDataStore = fixture ? WKWebsiteDataStore.nonPersistent() : WKWebsiteDataStore(forIdentifier: state.sessionID)
     private var pages: [String: WebConversationPage] = [:]
@@ -1972,11 +1977,10 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
             do { try save(); submittedDraftRevision = revision }
             catch { state = previous; self.error = error.localizedDescription; return nil }
         }
-        guard let sendLease = runState.beginSend() else { return nil }
-        requestCancelled = false
-        nativeCancellationRequestedBeforeShutdown = false
-        defer { nativeRequest = nil; runState.endSend(sendLease); startNativeRecoveryIfNeeded() }
-        error = nil
+        return await withSendLease { _ in
+            requestCancelled = false; nativeCancellationRequestedBeforeShutdown = false
+            defer { nativeRequest = nil; startNativeRecoveryIfNeeded() }
+            error = nil
         if provider.desktopApp != nil {
             do {
                 try await launchDesktopAppForConversation()
@@ -2195,6 +2199,7 @@ public final class WebAgentSession: NSObject, ObservableObject, WKNavigationDele
         catch { self.error = error.localizedDescription }
         desktopSendPressedAttempts.remove(attempt.id); updateNativeSnapshot()
         return attempt
+        }
     }
 
     private static func failureDetail(for error: Error, started: Bool, submitted: Bool, provider: WebProvider) -> String {
@@ -3038,8 +3043,8 @@ extension WebAgentSession {
         guard isEnabled, runState.canBeginSend, !configuringGrokBot, !storageFailed, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let comparisonID = comparisonID ?? state.comparisonID ?? UUID()
         guard !hasIncompleteNativeRequest(for: comparisonID) else { error = "Wait for Grok Bot's previous reply or stop waiting before sending another request."; return nil }
-        guard let sendLease = runState.beginSend() else { return nil }
-        defer { runState.endSend(sendLease); updateNativeSnapshot() }
+        return await withSendLease { _ in
+            defer { updateNativeSnapshot() }
         var attempt = WebSendAttempt(text: text); attempt.comparisonID = comparisonID
         state.attempts.insert(attempt, at: 0)
         var submitted = false
@@ -3081,6 +3086,7 @@ extension WebAgentSession {
             }
         }
         return attempt
+        }
     }
 }
 
