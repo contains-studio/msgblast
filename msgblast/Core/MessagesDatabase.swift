@@ -48,28 +48,31 @@ public final class MessagesDatabase {
         }
     }
     public func chats() throws -> [Chat] {
-        try PerformanceTrace.shared.measure(.sqliteChats, itemCount: \.count) {
-            let title = chatColumns.contains("display_name") ? "c.display_name" : "NULL"
-            let service = chatColumns.contains("service_name") ? "COALESCE(NULLIF(c.service_name,''),h.service,'')" : "COALESCE(h.service,'')"
-            // Positive Business evidence only; names and phone numbers are not identities.
-            let business = columns.contains("balloon_bundle_id")
-                ? "MAX(CASE WHEN m.balloon_bundle_id='com.apple.icloud.apps.messages.business.extension' OR m.balloon_bundle_id LIKE '%:com.apple.icloud.apps.messages.business.extension' THEN 1 ELSE 0 END)"
-                : "0"
-            let sql = """
-            SELECT c.guid AS guid,CASE WHEN COUNT(DISTINCT ch.handle_id)=1 THEN COALESCE(h.id,'') ELSE '' END AS handle,COUNT(DISTINCT ch.handle_id) AS participants,
-            COALESCE(MAX(m.date),0) AS activity,\(service) AS service,\(title) AS title,\(business) AS business
-            FROM chat c LEFT JOIN chat_handle_join ch ON ch.chat_id=c.ROWID
-            LEFT JOIN handle h ON h.ROWID=ch.handle_id
-            LEFT JOIN chat_message_join cm ON cm.chat_id=c.ROWID LEFT JOIN message m ON m.ROWID=cm.message_id
-            GROUP BY c.ROWID HAVING COUNT(cm.message_id)>0 AND ((COUNT(DISTINCT ch.handle_id)=1 AND \(service)='iMessage') OR \(business)=1)
-            """
-            return try rows(sql).compactMap { row in
-                guard let guid = row["guid"], let address = row["handle"] else { return nil }
-                return Chat(id: guid, handle: address, lastActivity: Int64(row["activity"] ?? "0") ?? 0,
-                            participantCount: Int(row["participants"] ?? "0") ?? 0, service: row["service"] ?? "",
-                            displayName: row["title"], businessConversation: row["business"] == "1" ? true : nil)
-            }
+        let span = PerformanceTrace.shared.begin(.sqliteChats)
+        var itemCount: Int?
+        defer { PerformanceTrace.shared.end(span, itemCount: itemCount, succeeded: itemCount != nil) }
+        let title = chatColumns.contains("display_name") ? "c.display_name" : "NULL"
+        let service = chatColumns.contains("service_name") ? "COALESCE(NULLIF(c.service_name,''),h.service,'')" : "COALESCE(h.service,'')"
+        // Positive Business evidence only; names and phone numbers are not identities.
+        let business = columns.contains("balloon_bundle_id")
+            ? "MAX(CASE WHEN m.balloon_bundle_id='com.apple.icloud.apps.messages.business.extension' OR m.balloon_bundle_id LIKE '%:com.apple.icloud.apps.messages.business.extension' THEN 1 ELSE 0 END)"
+            : "0"
+        let sql = """
+        SELECT c.guid AS guid,CASE WHEN COUNT(DISTINCT ch.handle_id)=1 THEN COALESCE(h.id,'') ELSE '' END AS handle,COUNT(DISTINCT ch.handle_id) AS participants,
+        COALESCE(MAX(m.date),0) AS activity,\(service) AS service,\(title) AS title,\(business) AS business
+        FROM chat c LEFT JOIN chat_handle_join ch ON ch.chat_id=c.ROWID
+        LEFT JOIN handle h ON h.ROWID=ch.handle_id
+        LEFT JOIN chat_message_join cm ON cm.chat_id=c.ROWID LEFT JOIN message m ON m.ROWID=cm.message_id
+        GROUP BY c.ROWID HAVING COUNT(cm.message_id)>0 AND ((COUNT(DISTINCT ch.handle_id)=1 AND \(service)='iMessage') OR \(business)=1)
+        """
+        let chats = try rows(sql).compactMap { row -> Chat? in
+            guard let guid = row["guid"], let address = row["handle"] else { return nil }
+            return Chat(id: guid, handle: address, lastActivity: Int64(row["activity"] ?? "0") ?? 0,
+                        participantCount: Int(row["participants"] ?? "0") ?? 0, service: row["service"] ?? "",
+                        displayName: row["title"], businessConversation: row["business"] == "1" ? true : nil)
         }
+        itemCount = chats.count
+        return chats
     }
     public func messages(chatID: String, after: Int64 = 0) throws -> [Message] {
         try PerformanceTrace.shared.measure(.sqliteMessages, itemCount: \.count) {
