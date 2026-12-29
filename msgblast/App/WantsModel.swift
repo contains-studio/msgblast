@@ -127,32 +127,20 @@ import msgblastRemoteProtocol
         let reloadID = UUID()
         latestReload = reloadID
         let session = self.session
-        func checkReload() throws {
-            guard latestReload == reloadID, self.session == session else { throw CancellationError() }
-        }
         do {
-            var loaded: [WantList] = [], loadedComments: [String: [WantComment]] = [:], loadedSuggestions: [String: [WantEntry]] = [:]
-            var loadedEntries: [String: [WantEntry]] = [:]
-            for id in try await service.writableListIDs() where !removedLists.contains(id) {
-                try checkReload()
-                loaded.append(try await service.list(id))
-            }
-            for list in loaded {
-                try checkReload()
-                loadedComments[list.id] = try await service.comments(listID: list.id)
-                try checkReload()
-                loadedSuggestions[list.id] = try await service.suggestions(listID: list.id)
-            }
-            let visible = Set(loaded.flatMap { ($0.items ?? []).map(\.id) })
-            for id in entries.keys where visible.contains(id) {
-                try checkReload()
-                loadedEntries[id] = try await service.entries(itemID: id)
-            }
-            try checkReload()
-            lists = loaded
-            comments = loadedComments
-            suggestions = loadedSuggestions
-            entries = entries.filter { visible.contains($0.key) }.merging(loadedEntries) { _, new in new }
+            let result = try await WantReload.load(
+                service: service,
+                removedLists: removedLists,
+                openItemIDs: Set(entries.keys),
+                checkActive: { @MainActor in
+                    guard self.latestReload == reloadID, self.session == session else { throw CancellationError() }
+                }
+            )
+            guard latestReload == reloadID, self.session == session else { throw CancellationError() }
+            lists = result.lists
+            comments = result.comments
+            suggestions = result.suggestions
+            entries = entries.filter { result.visibleItemIDs.contains($0.key) }.merging(result.entries) { _, new in new }
             reloadPending = false
             return true
         } catch {

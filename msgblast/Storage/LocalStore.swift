@@ -19,10 +19,12 @@ struct LocalStore: Sendable {
         return state.recoveringInFlight()
     }
     func save(_ state: AppState) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(state)
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try PerformanceTrace.shared.measure(.storeSave, itemCount: state.comparisons.count) {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
     }
     // Keep a stable copy for saved drafts and partial-send retries, rather than a temporary picker URL.
     func stage(_ source: URL) throws -> MessageAttachment {

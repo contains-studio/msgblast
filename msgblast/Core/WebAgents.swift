@@ -236,6 +236,7 @@ public final class WebAgents: ObservableObject {
     /// individual false values represent recipients that were not ready.
     public func prepareComparisonRecipients(_ id: UUID?, for sessions: [WebAgentSession], startNativeApps: Bool = false, allowSavedPrivateDraft: Bool = false, foregroundPreparation: Bool = false) async -> [WebAgentID: Bool]? {
         guard !shuttingDown else { return nil }
+        let span = PerformanceTrace.shared.begin(.sendPrepare)
         // Muse stores the workspace identity even when it is deselected.
         setComparison(id)
         let previous = preparation
@@ -263,6 +264,7 @@ public final class WebAgents: ObservableObject {
         preparationID = token
         let results = await task.value
         if preparationID == token { preparation = nil; preparationID = nil }
+        PerformanceTrace.shared.end(span, itemCount: sessions.count, succeeded: results != nil)
         return results
     }
 

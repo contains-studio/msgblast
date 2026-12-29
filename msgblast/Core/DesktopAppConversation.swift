@@ -418,6 +418,9 @@ actor DesktopAppConversation {
     /// driver process is spawned; returning false throws `DispatchSkipped` and nothing is sent.
     func call<Response: Decodable & Sendable>(_ tool: String, _ arguments: [String: String], numbers: [String: Int] = [:], booleans: [String: Bool] = [:], arrays: [String: [String]] = [:],
                                               beforeDispatch: (@Sendable () async -> Bool)? = nil, as type: Response.Type) async throws -> Response {
+        let span = PerformanceTrace.shared.begin(.cuaCall)
+        var succeeded = false
+        defer { PerformanceTrace.shared.end(span, itemCount: 1, succeeded: succeeded) }
         guard let executable else { throw DesktopAppError.unavailable("App control is missing from this copy of msgblast. Reinstall msgblast.") }
         var object = Self.callObject(arguments, numbers: numbers, booleans: booleans, arrays: arrays)
         let connection = try await connect()
@@ -440,7 +443,9 @@ actor DesktopAppConversation {
         if envelope?["refusal"] != nil || envelope?["status"] as? String == "refused" || envelope?["effect"] as? String == "refused" || envelope?["isError"] as? Bool == true || envelope?["error"] != nil {
             throw DesktopAppError.unavailable("App control refused this request. Review the app and msgblast permissions; nothing will be retried automatically.")
         }
-        return try JSONDecoder().decode(type, from: data)
+        let decoded = try JSONDecoder().decode(type, from: data)
+        succeeded = true
+        return decoded
     }
     struct Action: Decodable, Sendable { var effect: String? }
     struct FocusResult: Decodable, Sendable {
