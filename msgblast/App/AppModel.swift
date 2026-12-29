@@ -839,13 +839,9 @@ final class AppModel: ObservableObject {
                 if demo && state.comparisons[i].members[j].submission == .submitted { scheduleDemoReply(id, memberID: member.id) }
                 continue
             }
-            if let pending = await submitPlainMember(comparisonIndex: i, memberIndex: j) {
-                pendingAnchors.append(pending)
-            }
+            await submitPlainMember(comparisonIndex: i, memberIndex: j).map { pendingAnchors.append($0) }
         }
-        if !pendingAnchors.isEmpty {
-            await reconcilePendingAnchors(comparisonID: id, comparisonIndex: i, prompt: state.comparisons[i].prompt, pending: pendingAnchors)
-        }
+        await reconcilePendingAnchors(comparisonID: id, comparisonIndex: i, prompt: state.comparisons[i].prompt, pending: pendingAnchors)
         if !telemetryManagedExternally {
             let submitted = state.comparisons[i].members.filter { $0.submission == .submitted && !previouslySubmitted.contains($0.id) }.count
             if submitted > 0 { recordMessageSubmission(kind: .shared, recipientCount: submitted, started: telemetryStarted, logicalID: id) }
@@ -892,6 +888,7 @@ final class AppModel: ObservableObject {
         }
     }
     private func reconcilePendingAnchors(comparisonID id: UUID, comparisonIndex i: Int, prompt: String, pending: [PendingAnchor]) async {
+        guard !pending.isEmpty else { return }
         // Keep submitted status even when the record takes time to appear. No automatic resend.
         await PerformanceTrace.shared.measureAsync(.sendAnchor, itemCount: pending.count) {
             var remaining = pending
