@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SQLite3
 import XCTest
 @testable import msgblastCore
@@ -250,15 +251,15 @@ final class PerformanceBenchmarkTests: XCTestCase {
         XCTAssertEqual(result.lists.map(\.id), ["lst_0", "lst_1", "lst_3", "lst_4"])
         XCTAssertEqual(Set(result.entries.keys), ["itm_0_0", "itm_4_0"])
 
-        var checks = 0
+        let checks = OSAllocatedUnfairLock(initialState: 0)
         do {
             _ = try await WantReload.load(service: service, removedLists: [], openItemIDs: ["itm_0_0"]) {
-                checks += 1
-                if checks >= 2 { throw CancellationError() }
+                let count = checks.withLock { value in value += 1; return value }
+                if count >= 2 { throw CancellationError() }
             }
             XCTFail("Expected CancellationError when checkActive fences reload")
         } catch is CancellationError {
-            XCTAssertGreaterThanOrEqual(checks, 2)
+            XCTAssertGreaterThanOrEqual(checks.withLock { $0 }, 2)
         }
     }
 
